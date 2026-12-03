@@ -1,0 +1,45 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --chatty-green: #00a884;
+  --chatty-green-dark: #008f72;
+  --chatty-black: #050907;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: #f4f8f6;
+  color: #0f1714;
+}
+
+.dark body {
+  background: #050907;
+  color: #eefbf5;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(0, 168, 132, 0.35);
+  border-radius: 999px;
+}
+
+.chatty-grid {
+  background-image:
+    linear-gradient(rgba(0, 168, 132, 0.07) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(0, 168, 132, 0.07) 1px, transparent 1px);
+  background-size: 28px 28px;
+}

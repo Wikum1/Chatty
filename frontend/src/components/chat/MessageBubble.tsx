@@ -1,0 +1,293 @@
+import { format } from "date-fns";
+import { useMemo } from "react";
+import {
+  BarChart3,
+  CalendarDays,
+  CheckCheck,
+  Edit3,
+  FileText,
+  SmilePlus,
+  Trash2,
+  UserRound
+} from "lucide-react";
+import type { Message } from "@/lib/types";
+
+type StructuredContent =
+  | {
+      kind: "document" | "video";
+      title: string;
+      fileName: string;
+      mimeType?: string;
+      size?: number;
+    }
+  | {
+      kind: "contact";
+      name: string;
+      phone: string;
+      email?: string;
+    }
+  | {
+      kind: "poll";
+      question: string;
+      options: string[];
+    }
+  | {
+      kind: "event";
+      title: string;
+      date: string;
+      time?: string;
+      location?: string;
+      notes?: string;
+    }
+  | {
+      kind: "sticker";
+      sticker: string;
+      label?: string;
+    };
+
+function parseStructuredContent(content: string): StructuredContent | null {
+  try {
+    const parsed = JSON.parse(content) as StructuredContent;
+    if (parsed && typeof parsed === "object" && "kind" in parsed) return parsed;
+  } catch {
+    return null;
+  }
+
+  return null;
+}
+
+function formatBytes(size?: number) {
+  if (!size) return "";
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function cardClass(isMine: boolean) {
+  return `mb-1 rounded-2xl p-3 ${isMine ? "bg-white/15" : "bg-zinc-100 dark:bg-zinc-800"}`;
+}
+
+export function MessageBubble({
+  message,
+  isMine,
+  currentUserId,
+  onEdit,
+  onDelete,
+  onReact
+}: {
+  message: Message;
+  isMine: boolean;
+  currentUserId: number;
+  onEdit: (messageId: number, content: string) => void;
+  onDelete: (messageId: number) => void;
+  onReact: (messageId: number, emoji: string) => void;
+}) {
+  const structured = useMemo(() => parseStructuredContent(message.content), [message.content]);
+  const { pollVotes, myPollVote, groupedReactions, pollCounts } = useMemo(() => {
+    const reactions = message.reactions || [];
+    const votes = reactions.filter((reaction) => reaction.emoji.startsWith("poll:"));
+    const grouped = reactions
+      .filter((reaction) => !reaction.emoji.startsWith("poll:"))
+      .reduce<Record<string, number>>((acc, reaction) => {
+        acc[reaction.emoji] = (acc[reaction.emoji] || 0) + 1;
+        return acc;
+      }, {});
+    const counts = votes.reduce<Record<string, number>>((acc, reaction) => {
+      acc[reaction.emoji] = (acc[reaction.emoji] || 0) + 1;
+      return acc;
+    }, {});
+
+    return {
+      pollVotes: votes,
+      myPollVote: votes.find((reaction) => reaction.userId === currentUserId)?.emoji,
+      groupedReactions: grouped,
+      pollCounts: counts
+    };
+  }, [message.reactions, currentUserId]);
+
+  function editMessage() {
+    if (structured) return;
+
+    const nextContent = window.prompt("Edit message", message.content);
+    if (nextContent && nextContent.trim()) onEdit(message.id, nextContent);
+  }
+
+  function deleteMessage() {
+    const confirmed = window.confirm("Delete this message for everyone?");
+    if (confirmed) onDelete(message.id);
+  }
+
+  function react() {
+    const emoji = window.prompt("Add reaction emoji", "💚");
+    if (emoji && emoji.trim()) onReact(message.id, emoji.trim());
+  }
+
+  function pollCount(index: number) {
+    return pollCounts[`poll:${index}`] || 0;
+  }
+
+  return (
+    <div className={`group flex ${isMine ? "justify-end" : "justify-start"}`}>
+      <div className="flex max-w-[88%] items-end gap-1.5 sm:max-w-[78%] sm:gap-2">
+        {!isMine && !message.deletedForEveryone && (
+          <button onClick={react} className="mb-2 rounded-full bg-white p-1.5 text-zinc-400 opacity-0 shadow transition hover:text-emerald-500 group-hover:opacity-100 dark:bg-zinc-900">
+            <SmilePlus size={15} />
+          </button>
+        )}
+
+        <div
+          className={`rounded-3xl px-4 py-2 shadow-sm ${
+            isMine
+              ? "rounded-br-md bg-emerald-500 text-white shadow-emerald-500/20"
+              : "rounded-bl-md border border-zinc-200 bg-white text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-50"
+          }`}
+        >
+          {message.deletedForEveryone ? (
+            <p className="text-sm italic opacity-70">This message was deleted</p>
+          ) : (
+            <>
+              {message.type === "IMAGE" && message.attachmentUrl && (
+                <img src={message.attachmentUrl} alt="Chat image" className="mb-2 max-h-72 rounded-2xl object-cover" />
+              )}
+
+              {message.type === "AUDIO" && message.attachmentUrl && (
+                <audio controls className="mb-2 max-w-full">
+                  <source src={message.attachmentUrl} />
+                </audio>
+              )}
+
+              {message.type === "FILE" && message.attachmentUrl && structured?.kind === "video" && (
+                <video controls className="mb-2 max-h-80 max-w-full rounded-2xl">
+                  <source src={message.attachmentUrl} />
+                </video>
+              )}
+
+              {message.type === "FILE" && message.attachmentUrl && structured?.kind === "document" && (
+                <a
+                  href={message.attachmentUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className={`mb-2 flex items-center gap-3 rounded-2xl p-3 text-sm font-bold ${
+                    isMine ? "bg-white/15 text-white" : "bg-zinc-100 text-zinc-900 dark:bg-zinc-800 dark:text-zinc-50"
+                  }`}
+                >
+                  <FileText size={24} />
+                  <span className="min-w-0">
+                    <span className="block truncate">{structured.fileName}</span>
+                    <span className="block text-xs opacity-70">{formatBytes(structured.size) || "Document"}</span>
+                  </span>
+                </a>
+              )}
+
+              {structured?.kind === "contact" && (
+                <div className={cardClass(isMine)}>
+                  <div className="mb-2 flex items-center gap-2 font-black">
+                    <UserRound size={18} /> Contact
+                  </div>
+                  <p className="text-sm font-bold">{structured.name}</p>
+                  <p className="text-sm opacity-80">{structured.phone}</p>
+                  {structured.email && <p className="text-xs opacity-70">{structured.email}</p>}
+                </div>
+              )}
+
+              {structured?.kind === "poll" && (
+                <div className={cardClass(isMine)}>
+                  <div className="mb-2 flex items-center gap-2 font-black">
+                    <BarChart3 size={18} /> Poll
+                  </div>
+                  <p className="mb-2 text-sm font-bold">{structured.question}</p>
+                  <div className="space-y-1">
+                    {structured.options.map((option, index) => {
+                      const voteKey = `poll:${index}`;
+                      const selected = myPollVote === voteKey;
+                      const count = pollCount(index);
+
+                      return (
+                        <button
+                          key={`${option}-${index}`}
+                          type="button"
+                          onClick={() => onReact(message.id, voteKey)}
+                          className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-left text-sm transition ${
+                            selected
+                              ? isMine
+                                ? "border-white bg-white/20"
+                                : "border-emerald-500 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-300"
+                              : isMine
+                                ? "border-white/25 hover:bg-white/10"
+                                : "border-zinc-200 hover:border-emerald-400 dark:border-zinc-700"
+                          }`}
+                        >
+                          <span>{option}</span>
+                          <span className="text-xs font-black opacity-80">
+                            {selected ? "✓ " : ""}
+                            {count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="mt-2 text-xs opacity-70">{pollVotes.length} vote{pollVotes.length === 1 ? "" : "s"}</p>
+                </div>
+              )}
+
+              {structured?.kind === "event" && (
+                <div className={cardClass(isMine)}>
+                  <div className="mb-2 flex items-center gap-2 font-black">
+                    <CalendarDays size={18} /> Event
+                  </div>
+                  <p className="text-sm font-bold">{structured.title}</p>
+                  <p className="text-sm opacity-80">
+                    {structured.date}
+                    {structured.time ? ` at ${structured.time}` : ""}
+                  </p>
+                  {structured.location && <p className="text-xs opacity-70">{structured.location}</p>}
+                  {structured.notes && <p className="mt-2 text-sm opacity-80">{structured.notes}</p>}
+                </div>
+              )}
+
+              {structured?.kind === "sticker" && (
+                <p className="px-1 py-2 text-6xl leading-none">{structured.sticker}</p>
+              )}
+
+              {!structured && (
+                <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">{message.content}</p>
+              )}
+            </>
+          )}
+
+          {Object.keys(groupedReactions).length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-1">
+              {Object.entries(groupedReactions).map(([emoji, count]) => (
+                <span key={emoji} className={`rounded-full px-2 py-0.5 text-[11px] font-black ${isMine ? "bg-white/20 text-white" : "bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"}`}>
+                  {emoji} {count > 1 ? count : ""}
+                </span>
+              ))}
+            </div>
+          )}
+
+          <div className={`mt-1 flex items-center justify-end gap-1 text-[10px] ${isMine ? "text-white/75" : "text-zinc-400"}`}>
+            <span>{format(new Date(message.createdAt), "h:mm a")}</span>
+            {message.isEdited && <span>edited</span>}
+            {isMine && <CheckCheck size={13} />}
+          </div>
+        </div>
+
+        {isMine && !message.deletedForEveryone && (
+          <div className="mb-1 flex gap-1 opacity-0 transition group-hover:opacity-100">
+            {!structured && (
+              <button onClick={editMessage} className="rounded-full bg-white p-1.5 text-zinc-400 shadow transition hover:text-emerald-500 dark:bg-zinc-900" title="Edit">
+                <Edit3 size={15} />
+              </button>
+            )}
+            <button onClick={deleteMessage} className="rounded-full bg-white p-1.5 text-zinc-400 shadow transition hover:text-red-500 dark:bg-zinc-900" title="Delete">
+              <Trash2 size={15} />
+            </button>
+            <button onClick={react} className="rounded-full bg-white p-1.5 text-zinc-400 shadow transition hover:text-emerald-500 dark:bg-zinc-900" title="React">
+              <SmilePlus size={15} />
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

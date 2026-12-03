@@ -1,0 +1,150 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+enum ChatType {
+  DIRECT
+  GROUP
+}
+
+enum MemberRole {
+  MEMBER
+  ADMIN
+}
+
+enum MessageType {
+  TEXT
+  IMAGE
+  AUDIO
+  FILE
+  SYSTEM
+}
+
+model User {
+  id        Int      @id @default(autoincrement())
+  name      String
+  email     String   @unique
+  password  String
+  avatarUrl String?
+  about     String   @default("Hey there! I am using Chatty.")
+  isOnline  Boolean  @default(false)
+  lastSeen  DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  chatMembers  ChatMember[]
+  sentMessages Message[]        @relation("SentMessages")
+  createdChats Chat[]           @relation("CreatedChats")
+  receipts     MessageReceipt[]
+  reactions    Reaction[]
+  blockedUsers Block[]          @relation("Blocker")
+  blockedBy    Block[]          @relation("Blocked")
+}
+
+model Chat {
+  id              Int       @id @default(autoincrement())
+  type            ChatType  @default(DIRECT)
+  title           String?
+  imageUrl        String?
+  createdById     Int?
+  latestMessageId Int?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  createdBy     User?        @relation("CreatedChats", fields: [createdById], references: [id])
+  latestMessage Message?     @relation("LatestMessage", fields: [latestMessageId], references: [id])
+  members       ChatMember[]
+  messages      Message[]    @relation("ChatMessages")
+
+  @@index([createdById])
+  @@index([latestMessageId])
+}
+
+model ChatMember {
+  chatId      Int
+  userId      Int
+  role        MemberRole @default(MEMBER)
+  isPinned    Boolean    @default(false)
+  isArchived  Boolean    @default(false)
+  isMuted     Boolean    @default(false)
+  unreadCount Int        @default(0)
+  joinedAt    DateTime   @default(now())
+
+  chat Chat @relation(fields: [chatId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([chatId, userId])
+  @@index([userId])
+}
+
+model Message {
+  id                 Int         @id @default(autoincrement())
+  chatId             Int
+  senderId           Int
+  type               MessageType @default(TEXT)
+  content            String      @db.Text
+  attachmentUrl      String?
+  replyToId          Int?
+  isEdited           Boolean     @default(false)
+  editedAt           DateTime?
+  deletedForEveryone Boolean     @default(false)
+  createdAt          DateTime    @default(now())
+
+  chat           Chat             @relation("ChatMessages", fields: [chatId], references: [id], onDelete: Cascade)
+  sender         User             @relation("SentMessages", fields: [senderId], references: [id])
+  replyTo        Message?         @relation("MessageReplies", fields: [replyToId], references: [id])
+  replies        Message[]        @relation("MessageReplies")
+  receipts       MessageReceipt[]
+  reactions      Reaction[]
+  latestForChats Chat[]           @relation("LatestMessage")
+
+  @@index([chatId, createdAt])
+  @@index([senderId])
+  @@index([replyToId])
+}
+
+model MessageReceipt {
+  id          Int       @id @default(autoincrement())
+  messageId   Int
+  userId      Int
+  deliveredAt DateTime?
+  seenAt      DateTime?
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([messageId, userId])
+  @@index([userId])
+}
+
+model Reaction {
+  id        Int      @id @default(autoincrement())
+  messageId Int
+  userId    Int
+  emoji     String
+  createdAt DateTime @default(now())
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([messageId, userId, emoji])
+  @@index([userId])
+}
+
+model Block {
+  id        Int      @id @default(autoincrement())
+  blockerId Int
+  blockedId Int
+  createdAt DateTime @default(now())
+
+  blocker User @relation("Blocker", fields: [blockerId], references: [id], onDelete: Cascade)
+  blocked User @relation("Blocked", fields: [blockedId], references: [id], onDelete: Cascade)
+
+  @@unique([blockerId, blockedId])
+  @@index([blockedId])
+}

@@ -1,0 +1,64 @@
+export type User = {
+  id: number;
+  name: string;
+  email: string;
+  avatarUrl?: string | null;
+  about?: string | null;
+  isOnline: boolean;
+  lastSeen?: string | null;
+  createdAt?: string;
+};
+
+export type ChatMember = {
+  chatId: number;
+  userId: number;
+  role: "MEMBER" | "ADMIN";
+  unreadCount: number;
+  isPinned: boolean;
+  isArchived: boolean;
+  isMuted: boolean;
+  user: User;
+};
+
+export type MessageReaction = {
+  id: number;
+  messageId: number;
+  userId: number;
+  emoji: string;
+  createdAt: string;
+};
+
+export type MessageReceipt = {
+  id: number;
+  messageId: number;
+  userId: number;
+  deliveredAt?: string | null;
+  seenAt?: string | null;
+};
+
+export type Message = {
+  id: number;
+  chatId: number;
+  senderId: number;
+  type: "TEXT" | "IMAGE" | "AUDIO" | "FILE" | "SYSTEM";
+  content: string;
+  attachmentUrl?: string | null;
+  replyToId?: number | null;
+  isEdited: boolean;
+  deletedForEveryone: boolean;
+  createdAt: string;
+  sender: Pick<User, "id" | "name" | "avatarUrl" | "isOnline">;
+  reactions?: MessageReaction[];
+  receipts?: MessageReceipt[];
+};
+
+export type Chat = {
+  id: number;
+  type: "DIRECT" | "GROUP";
+  title?: string | null;
+  imageUrl?: string | null;
+  latestMessage?: Message | null;
+  members: ChatMember[];
+  createdAt: string;
+  updatedAt: string;
+};
