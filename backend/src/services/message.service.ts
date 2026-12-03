@@ -20,16 +20,23 @@ export const messageInclude = {
   }
 };
 
+
 export async function getChatMessages(chatId: number, userId: number) {
   await ensureChatMember(chatId, userId);
 
-  return prisma.message.findMany({
+  const messages = await prisma.message.findMany({
     where: { chatId },
     include: messageInclude,
-    orderBy: { createdAt: "asc" },
+    orderBy: [
+      { createdAt: "desc" },
+      { id: "desc" }
+    ],
     take: 100
   });
+
+  return messages.reverse();
 }
+
 
 async function ensureNotBlocked(chatId: number, senderId: number) {
   const chat = await prisma.chat.findUnique({
