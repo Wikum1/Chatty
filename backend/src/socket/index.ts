@@ -102,7 +102,7 @@ export function initSocket(server: HttpServer) {
           chatId: z.number(),
           content: z.string().min(1),
           type: z.nativeEnum(MessageType).optional(),
-          attachmentUrl: z.string().url().optional(),
+          attachmentId: z.string().uuid().optional(),
           replyToId: z.number().optional()
         });
 

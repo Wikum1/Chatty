@@ -15,7 +15,7 @@ export async function sendMessageHttp(req: Request, res: Response) {
     chatId: z.number(),
     content: z.string().min(1),
     type: z.nativeEnum(MessageType).optional(),
-    attachmentUrl: z.string().url().optional(),
+    attachmentId: z.string().uuid().optional(),
     replyToId: z.number().optional()
   });
 

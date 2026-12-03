@@ -63,29 +63,75 @@ async function ensureNotBlocked(chatId: number, senderId: number) {
   }
 }
 
+
 export async function createMessage(input: {
   chatId: number;
   senderId: number;
   content: string;
   type?: MessageType;
-  attachmentUrl?: string;
+  attachmentId?: string;
   replyToId?: number;
 }) {
   await ensureChatMember(input.chatId, input.senderId);
   await ensureNotBlocked(input.chatId, input.senderId);
 
-  const message = await prisma.$transaction(async (tx) => {
+  return prisma.$transaction(async (tx) => {
+    const type = input.type || MessageType.TEXT;
+
+    const requiresAttachment =
+      type === MessageType.IMAGE ||
+      type === MessageType.AUDIO ||
+      type === MessageType.FILE;
+
+    if (requiresAttachment !== Boolean(input.attachmentId)) {
+      throw new Error("Invalid attachment for message type");
+    }
+
+    if (input.replyToId !== undefined) {
+      const reply = await tx.message.findFirst({
+        where: {
+          id: input.replyToId,
+          chatId: input.chatId,
+          deletedForEveryone: false
+        }
+      });
+
+      if (!reply) {
+        throw new Error("Invalid reply message");
+      }
+    }
+
     const created = await tx.message.create({
       data: {
         chatId: input.chatId,
         senderId: input.senderId,
         content: input.content,
-        type: input.type || MessageType.TEXT,
-        attachmentUrl: input.attachmentUrl,
+        type,
+        attachmentUrl: input.attachmentId
+          ? `/api/uploads/${input.attachmentId}`
+          : null,
         replyToId: input.replyToId
-      },
-      include: messageInclude
+      }
     });
+
+    if (input.attachmentId) {
+      const result = await tx.attachment.updateMany({
+        where: {
+          id: input.attachmentId,
+          uploaderId: input.senderId,
+          messageId: null,
+          expiresAt: { gt: new Date() }
+        },
+        data: {
+          messageId: created.id,
+          expiresAt: null
+        }
+      });
+
+      if (result.count !== 1) {
+        throw new Error("Invalid or unavailable attachment");
+      }
+    }
 
     await tx.chat.update({
       where: { id: input.chatId },
@@ -93,8 +139,13 @@ export async function createMessage(input: {
     });
 
     await tx.chatMember.updateMany({
-      where: { chatId: input.chatId, userId: { not: input.senderId } },
-      data: { unreadCount: { increment: 1 } }
+      where: {
+        chatId: input.chatId,
+        userId: { not: input.senderId }
+      },
+      data: {
+        unreadCount: { increment: 1 }
+      }
     });
 
     await tx.messageReceipt.create({
@@ -106,11 +157,13 @@ export async function createMessage(input: {
       }
     });
 
-    return created;
+    return tx.message.findUniqueOrThrow({
+      where: { id: created.id },
+      include: messageInclude
+    });
   });
-
-  return message;
 }
+
 
 export async function markChatSeen(chatId: number, userId: number) {
   await ensureChatMember(chatId, userId);
