@@ -26,16 +26,17 @@ enum MessageType {
 }
 
 model User {
-  id        Int      @id @default(autoincrement())
-  name      String
-  email     String   @unique
-  password  String
-  avatarUrl String?
-  about     String   @default("Hey there! I am using Chatty.")
-  isOnline  Boolean  @default(false)
-  lastSeen  DateTime?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id          Int          @id @default(autoincrement())
+  name        String
+  email       String       @unique
+  password    String
+  avatarUrl   String?
+  about       String       @default("Hey there! I am using Chatty.")
+  isOnline    Boolean      @default(false)
+  lastSeen    DateTime?
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+  attachments Attachment[]
 
   chatMembers  ChatMember[]
   sentMessages Message[]        @relation("SentMessages")
@@ -47,14 +48,14 @@ model User {
 }
 
 model Chat {
-  id              Int       @id @default(autoincrement())
-  type            ChatType  @default(DIRECT)
+  id              Int      @id @default(autoincrement())
+  type            ChatType @default(DIRECT)
   title           String?
   imageUrl        String?
   createdById     Int?
   latestMessageId Int?
-  createdAt       DateTime  @default(now())
-  updatedAt       DateTime  @updatedAt
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
 
   createdBy     User?        @relation("CreatedChats", fields: [createdById], references: [id])
   latestMessage Message?     @relation("LatestMessage", fields: [latestMessageId], references: [id])
@@ -94,6 +95,7 @@ model Message {
   editedAt           DateTime?
   deletedForEveryone Boolean     @default(false)
   createdAt          DateTime    @default(now())
+  attachment         Attachment?
 
   chat           Chat             @relation("ChatMessages", fields: [chatId], references: [id], onDelete: Cascade)
   sender         User             @relation("SentMessages", fields: [senderId], references: [id])
@@ -147,4 +149,23 @@ model Block {
 
   @@unique([blockerId, blockedId])
   @@index([blockedId])
+}
+
+model Attachment {
+  id         String    @id @default(uuid())
+  uploaderId Int
+  messageId  Int?      @unique
+  storedPath String    @unique
+  fileName   String
+  mimeType   String
+  size       Int
+  kind       String
+  createdAt  DateTime  @default(now())
+  expiresAt  DateTime?
+
+  uploader User     @relation(fields: [uploaderId], references: [id], onDelete: Restrict)
+  message  Message? @relation(fields: [messageId], references: [id], onDelete: SetNull)
+
+  @@index([uploaderId])
+  @@index([expiresAt])
 }
