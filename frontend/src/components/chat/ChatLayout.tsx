@@ -6,8 +6,12 @@ import { apiFetch, getToken, type UploadKind } from "@/lib/api";
 import type { Chat, Message, User } from "@/lib/types";
 import { useAuth } from "@/contexts/AuthContext";
 import { useSocket } from "@/contexts/SocketContext";
-import { ChatSidebar, type ChatFilter } from "./ChatSidebar";
+import { useToast } from "@/contexts/ToastContext";
+import { WorkspaceSkeleton } from "@/components/common/Feedback";
+import { CallPanel } from "./CallPanel";
+import { ChatSidebar, WorkspaceNav, type ChatFilter } from "./ChatSidebar";
 import { ChatWindow } from "./ChatWindow";
+import { ConversationDetails, GroupDialog, ProfileDialog, type ProfileFields } from "./WorkspaceDialogs";
 import { useChatDraft } from "./useChatDraft";
 import { useChatTimeline } from "./useChatTimeline";
 import { useMessageOutbox } from "./useMessageOutbox";
@@ -33,16 +37,17 @@ export function ChatLayout() {
   const router = useRouter();
   const { user, token, isLoading, logout, setUser } = useAuth();
   const { socket } = useSocket();
+  const notify = useToast();
+  const setError = useCallback((message: string) => notify(message, "error"), [notify]);
 
   const [chats, setChats] = useState<Chat[]>([]);
+  const [listStatus, setListStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [listError, setListError] = useState("");
   const [selectedChat, setSelectedChat] = useState<Chat | null>(null);
   const [search, setSearch] = useState("");
-  const [searchResults, setSearchResults] = useState<User[]>([]);
   const [typingText, setTypingText] = useState("");
   const [chatFilter, setChatFilter] = useState<ChatFilter>("chats");
-  const [groupMode, setGroupMode] = useState(false);
-  const [selectedGroupUsers, setSelectedGroupUsers] = useState<User[]>([]);
-  const [error, setError] = useState("");
+  const [dialog, setDialog] = useState<"profile" | "group" | "details" | null>(null);
   const [callState, setCallState] = useState<CallState | null>(null);
   const [localCallStream, setLocalCallStream] = useState<MediaStream | null>(null);
   const [remoteCallStream, setRemoteCallStream] = useState<MediaStream | null>(null);
@@ -72,6 +77,7 @@ export function ChatLayout() {
     const data = await apiFetch<{ chats: Chat[] }>("/chats", { signal: AbortSignal.timeout(12000) });
     if (chatRequestRef.current !== requestId || getToken() !== session) return;
     setChats(data.chats);
+    setListStatus("ready");
     const selectedId = viewedChatRef.current;
     if (selectedId === undefined) return;
     const selected = data.chats.find((chat) => chat.id === selectedId) ?? null;
@@ -93,12 +99,14 @@ export function ChatLayout() {
   const selectChat = useCallback((chat: Chat) => {
     viewedChatRef.current = chat.id;
     setSelectedChat(chat);
+    setDialog((current) => current === "details" ? null : current);
     setTypingText("");
   }, []);
 
   const closeChat = useCallback(() => {
     viewedChatRef.current = undefined;
     setSelectedChat(null);
+    setDialog((current) => current === "details" ? null : current);
     setTypingText("");
   }, []);
 
@@ -109,7 +117,8 @@ export function ChatLayout() {
     scheduleLoadChats();
   }, [closeChat, scheduleLoadChats]);
 
-  const { messages, applyMessages, hasOlder, loadingOlder, loadOlder, reportVisible, getLatestMessage } = useChatTimeline({
+  const { messages, applyMessages, hasOlder, loadingOlder, loadingHistory, historyError,
+    retryHistory, loadOlder, reportVisible, getLatestMessage } = useChatTimeline({
     chatId: selectedChatId, socket, userId: user?.id, token, onError: setError,
     onChatsChanged: scheduleLoadChats, onAccessLost: handleAccessLost
   });
@@ -130,8 +139,8 @@ export function ChatLayout() {
 
   const findCallPeer = useCallback(
     (chatId: number, peerUserId?: number) => {
-      const chat = chats.find((item) => item.id === chatId) || selectedChat;
-      const member = chat?.members.find((item) => item.userId === peerUserId || item.userId !== user?.id);
+      const chat = chats.find((item) => item.id === chatId) ?? (selectedChat?.id === chatId ? selectedChat : null);
+      const member = chat?.members.find((item) => peerUserId ? item.userId === peerUserId : item.userId !== user?.id);
       return member?.user || null;
     },
     [chats, selectedChat, user?.id]
@@ -200,32 +209,17 @@ export function ChatLayout() {
     [socket]
   );
 
-  useEffect(() => {
-    if (!user) return;
+  const reloadChatList = useCallback(() => {
+    setListStatus("loading");
     void loadChats().catch((error: unknown) => {
-      if (navigator.onLine) setError(error instanceof Error ? error.message : "Could not load chats");
+      setListStatus((status) => status === "ready" ? status : "error");
+      setListError(error instanceof Error ? error.message : "Please try again.");
     });
-  }, [user, loadChats]);
+  }, [loadChats]);
 
   useEffect(() => {
-    if (!search.trim()) {
-      setSearchResults([]);
-      return;
-    }
-
-    const controller = new AbortController();
-    const timeout = setTimeout(async () => {
-      try {
-        const data = await apiFetch<{ users: User[] }>(`/users/search?q=${encodeURIComponent(search)}`,
-          { signal: controller.signal });
-        if (!controller.signal.aborted) setSearchResults(data.users);
-      } catch (err) {
-        if (!controller.signal.aborted) setError(err instanceof Error ? err.message : "User search failed");
-      }
-    }, 300);
-
-    return () => { controller.abort(); clearTimeout(timeout); };
-  }, [search]);
+    if (user?.id) reloadChatList();
+  }, [user?.id, reloadChatList]);
 
   useEffect(() => {
     lastTypingAt.current = 0;
@@ -359,7 +353,7 @@ export function ChatLayout() {
       activeSocket.off("call_rejected", handleCallRejected);
       activeSocket.off("call_ended", handleCallEnded);
     };
-  }, [socket, callState, chats, cleanupCall, findCallPeer, selectChat]);
+  }, [socket, callState, chats, cleanupCall, findCallPeer, selectChat, setError]);
 
   async function startDirectChat(userId: number) {
     try {
@@ -370,43 +364,25 @@ export function ChatLayout() {
 
       setChats((current) => [data.chat, ...current.filter((chat) => chat.id !== data.chat.id)]);
       setSearch("");
-      setSearchResults([]);
       selectChat(data.chat);
       setChatFilter("chats");
-      setGroupMode(false);
-      await loadChats();
+      scheduleLoadChats();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not start chat");
     }
   }
 
-  function addGroupUser(nextUser: User) {
-    if (selectedGroupUsers.some((item) => item.id === nextUser.id)) return;
-    setSelectedGroupUsers((current) => [...current, nextUser]);
-  }
-
-  function removeGroupUser(userId: number) {
-    setSelectedGroupUsers((current) => current.filter((item) => item.id !== userId));
-  }
-
-  async function createGroup(title: string) {
-    try {
-      const data = await apiFetch<{ chat: Chat }>("/chats/group", {
-        method: "POST",
-        body: JSON.stringify({ title, memberIds: selectedGroupUsers.map((item) => item.id) })
-      });
-
-      setGroupMode(false);
-      setSearch("");
-      setSearchResults([]);
-      setSelectedGroupUsers([]);
-      setChats((current) => [data.chat, ...current.filter((chat) => chat.id !== data.chat.id)]);
-      selectChat(data.chat);
-      setChatFilter("groups");
-      await loadChats();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not create group");
-    }
+  async function createGroup(title: string, memberIds: number[]) {
+    const data = await apiFetch<{ chat: Chat }>("/chats/group", {
+      method: "POST",
+      body: JSON.stringify({ title, memberIds })
+    });
+    setSearch("");
+    setChats((current) => [data.chat, ...current.filter((chat) => chat.id !== data.chat.id)]);
+    selectChat(data.chat);
+    setChatFilter("groups");
+    scheduleLoadChats();
+    notify("Group created", "success");
   }
 
   function handleTextChange(value: string) {
@@ -485,38 +461,47 @@ export function ChatLayout() {
   }
 
   async function togglePin(chat: Chat) {
-    const myMember = chat.members.find((member) => member.userId === user?.id);
-    await apiFetch(`/chats/${chat.id}/pin`, {
-      method: "PATCH",
-      body: JSON.stringify({ isPinned: !myMember?.isPinned })
-    });
-    await loadChats();
+    await changeChatFlag(chat, "pin");
   }
 
   async function toggleArchive(chat: Chat) {
+    await changeChatFlag(chat, "archive");
+  }
+
+  async function changeChatFlag(chat: Chat, flag: "pin" | "archive") {
     const myMember = chat.members.find((member) => member.userId === user?.id);
-    await apiFetch(`/chats/${chat.id}/archive`, {
-      method: "PATCH",
-      body: JSON.stringify({ isArchived: !myMember?.isArchived })
-    });
-    if (viewedChatRef.current === chat.id) closeChat();
-    await loadChats();
+    try {
+      await apiFetch(`/chats/${chat.id}/${flag}`, {
+        method: "PATCH",
+        body: JSON.stringify(flag === "pin" ? { isPinned: !myMember?.isPinned } : { isArchived: !myMember?.isArchived })
+      });
+      if (flag === "archive" && viewedChatRef.current === chat.id) closeChat();
+      await loadChats();
+      if (flag === "archive") notify(myMember?.isArchived ? "Conversation restored" : "Conversation archived", "success");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not update the conversation.");
+    }
   }
 
   async function blockSelectedUser() {
     if (!selectedChat || !user || selectedChat.type !== "DIRECT") return;
     const otherMember = selectedChat.members.find((member) => member.userId !== user.id);
     if (!otherMember) return;
-    await apiFetch(`/users/block/${otherMember.userId}`, { method: "POST" });
-    setError(`${otherMember.user.name} blocked. You cannot send messages until unblocked.`);
+    try {
+      await apiFetch(`/users/block/${otherMember.userId}`, { method: "POST" });
+      notify(`${otherMember.user.name} blocked`, "success");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not block the contact.");
+    }
   }
 
-  async function updateProfile(data: { name: string; about: string; avatarUrl: string }) {
+  async function updateProfile(data: ProfileFields) {
     const response = await apiFetch<{ user: User }>("/users/profile", {
       method: "PATCH",
       body: JSON.stringify(data)
     });
     setUser(response.user);
+    notify("Profile saved", "success");
   }
 
   async function startCall(type: CallType) {
@@ -682,49 +667,28 @@ export function ChatLayout() {
       });
   }, [chats, user, chatFilter]);
 
-  if (isLoading || !user) {
-    return <main className="flex min-h-screen items-center justify-center bg-zinc-950 text-emerald-400">Loading Chatty...</main>;
-  }
+  if (isLoading || !user) return <WorkspaceSkeleton />;
 
   return (
-    <main className="h-screen overflow-hidden bg-zinc-950 text-zinc-900 dark:text-white">
-      {error && (
-        <button
-          onClick={() => setError("")}
-          className="fixed left-1/2 top-4 z-50 -translate-x-1/2 rounded-2xl bg-zinc-950 px-4 py-3 text-sm font-bold text-white shadow-2xl dark:bg-emerald-500 dark:text-zinc-950"
-        >
-          {error}
-        </button>
-      )}
-      <div className="mx-auto flex h-[100dvh] max-w-[1600px] overflow-hidden border-x border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-950">
-        <div className={`${selectedChat ? "hidden lg:block" : "block"} h-full w-full shrink-0 lg:w-[390px]`}>
+    <main className="workspace">
+      <div className="workspace-frame" data-conversation-open={!!selectedChat}>
+        <WorkspaceNav currentUser={user} filter={chatFilter} onFilterChange={setChatFilter} onSettings={() => setDialog("profile")} />
           <ChatSidebar
             currentUser={user}
             chats={filteredChats}
             selectedChatId={selectedChat?.id}
             search={search}
-            searchResults={searchResults}
             chatFilter={chatFilter}
-            groupMode={groupMode}
-            selectedGroupUsers={selectedGroupUsers}
+            loading={listStatus === "loading"}
+            error={listStatus === "error" ? listError : ""}
+            onRetry={reloadChatList}
             onSearchChange={setSearch}
             onSelectChat={selectChat}
             onStartDirectChat={startDirectChat}
-            onFilterChange={(filter) => {
-              setChatFilter(filter);
-              setGroupMode(filter === "groups");
-            }}
-            onAddGroupUser={addGroupUser}
-            onRemoveGroupUser={removeGroupUser}
-            onCreateGroup={createGroup}
+            onCreateGroup={() => setDialog("group")}
             onTogglePin={togglePin}
             onToggleArchive={toggleArchive}
-            onUpdateProfile={updateProfile}
-            onLogout={() => {
-              void logout().catch(() => setError("Could not sign out. Please try again."));
-            }}
           />
-        </div>
         <ChatWindow
           key={user.id}
           currentUser={user}
@@ -744,6 +708,9 @@ export function ChatLayout() {
           online={outbox.online}
           hasOlder={hasOlder}
           loadingOlder={loadingOlder}
+          loadingHistory={loadingHistory}
+          historyError={historyError}
+          onRetryHistory={retryHistory}
           onLoadOlder={loadOlder}
           onVisibleMessages={reportVisible}
           getLatestMessage={getLatestMessage}
@@ -752,21 +719,19 @@ export function ChatLayout() {
           onToggleArchive={selectedChat ? () => toggleArchive(selectedChat) : undefined}
           onBlockUser={blockSelectedUser}
           onBackToChats={closeChat}
-          callState={callState}
-          localCallStream={localCallStream}
-          remoteCallStream={remoteCallStream}
-          callMuted={callMuted}
-          callCameraOff={callCameraOff}
-          callScreenSharing={callScreenSharing}
+          onOpenDetails={() => setDialog("details")}
+          callBusy={!!callState}
           onStartCall={startCall}
-          onAcceptCall={acceptCall}
-          onRejectCall={rejectCall}
-          onEndCall={endCall}
-          onToggleCallMute={toggleCallMute}
-          onToggleCallCamera={toggleCallCamera}
-          onToggleScreenShare={toggleScreenShare}
         />
       </div>
+      {callState && <CallPanel key={callState.chatId} call={callState} localStream={localCallStream} remoteStream={remoteCallStream}
+        muted={callMuted} cameraOff={callCameraOff} sharing={callScreenSharing} onAccept={acceptCall} onDecline={rejectCall}
+        onHangUp={endCall} onMute={toggleCallMute} onCamera={toggleCallCamera} onShare={toggleScreenShare} />}
+      {dialog === "profile" && <ProfileDialog user={user} onSave={updateProfile} onLogout={logout} onClose={() => setDialog(null)} />}
+      {dialog === "group" && <GroupDialog onCreate={createGroup} onClose={() => setDialog(null)} />}
+      {dialog === "details" && selectedChat && <ConversationDetails key={selectedChat.id}
+        chat={selectedChat} user={user} onClose={() => setDialog(null)} onRefresh={loadChats}
+        onLeave={() => handleAccessLost(selectedChat.id)} />}
     </main>
   );
 }

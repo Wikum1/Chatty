@@ -1,24 +1,23 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import {
   ArrowLeft,
   Archive,
   BarChart3,
   CalendarDays,
   Camera,
+  CloudUpload,
+  CircleAlert,
+  Info,
+  MessageCircle,
   FileText,
   Headphones,
   Image as ImageIcon,
   Mic,
-  MicOff,
-  Monitor,
-  MonitorOff,
   MoreVertical,
   Paperclip,
   Phone,
-  PhoneCall,
-  PhoneOff,
   Pin,
   Search,
   Send,
@@ -27,10 +26,11 @@ import {
   SmilePlus,
   User as UserIcon,
   Video,
-  VideoOff,
   X,
 } from "lucide-react";
 import { Avatar } from "@/components/common/Avatar";
+import { Dialog } from "@/components/common/Dialog";
+import { EmptyState } from "@/components/common/Feedback";
 import type { UploadKind } from "@/lib/api";
 import { getChatDisplay } from "@/lib/chat";
 import { emojiCategories, stickerPacks } from "@/lib/emojiData";
@@ -49,6 +49,9 @@ type Props = {
   online: boolean;
   hasOlder: boolean;
   loadingOlder: boolean;
+  loadingHistory: boolean;
+  historyError: string;
+  onRetryHistory: () => void;
   onLoadOlder: () => Promise<void>;
   onVisibleMessages: (messages: Message[]) => void;
   getLatestMessage: (message: Message) => Message;
@@ -66,30 +69,38 @@ type Props = {
   onToggleArchive?: () => void;
   onBlockUser?: () => void;
   onBackToChats: () => void;
-  callState: {
-    status: "calling" | "incoming" | "active";
-    type: "voice" | "video";
-    chatId: number;
-    peerUser: User | null;
-  } | null;
-  localCallStream: MediaStream | null;
-  remoteCallStream: MediaStream | null;
-  callMuted: boolean;
-  callCameraOff: boolean;
-  callScreenSharing: boolean;
+  onOpenDetails: () => void;
+  callBusy: boolean;
   onStartCall: (type: "voice" | "video") => void;
-  onAcceptCall: () => void;
-  onRejectCall: () => void;
-  onEndCall: () => void;
-  onToggleCallMute: () => void;
-  onToggleCallCamera: () => void;
-  onToggleScreenShare: () => void;
 };
+
+const timelineDate = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" });
+
+function formatDay(value: string) {
+  const day = new Date(value);
+  return day.toDateString() === new Date().toDateString() ? "Today" : timelineDate.format(day);
+}
+
+function TimelineSkeleton() {
+  return <div className="timeline-skeleton" role="status" aria-label="Loading messages" aria-busy="true">
+    <i /><i /><i />
+  </div>;
+}
 
 function formatRecordingSeconds(seconds: number) {
   const mins = Math.floor(seconds / 60).toString().padStart(2, "0");
   const secs = (seconds % 60).toString().padStart(2, "0");
   return `${mins}:${secs}`;
+}
+
+function droppedFileKind(file: File): UploadKind {
+  if (file.type.startsWith("audio/")) return "audio";
+  if (/^(image|video)\//.test(file.type)) return "media";
+  if (!file.type || file.type === "application/octet-stream" || file.type === "application/ogg") {
+    if (/\.(flac|m4a|mp3|ogg|oga|opus|wav|weba)$/i.test(file.name)) return "audio";
+    if (/\.(bmp|gif|jpe?g|png|webp|mov|mp4|ogv|webm)$/i.test(file.name)) return "media";
+  }
+  return "document";
 }
 
 function queuedLabel(message: QueuedMessage) {
@@ -116,6 +127,9 @@ export function ChatWindow({
   online,
   hasOlder,
   loadingOlder,
+  loadingHistory,
+  historyError,
+  onRetryHistory,
   onLoadOlder,
   onVisibleMessages,
   getLatestMessage,
@@ -133,19 +147,9 @@ export function ChatWindow({
   onToggleArchive,
   onBlockUser,
   onBackToChats,
-  callState,
-  localCallStream,
-  remoteCallStream,
-  callMuted,
-  callCameraOff,
-  callScreenSharing,
+  onOpenDetails,
+  callBusy,
   onStartCall,
-  onAcceptCall,
-  onRejectCall,
-  onEndCall,
-  onToggleCallMute,
-  onToggleCallCamera,
-  onToggleScreenShare,
 }: Props) {
   const [searchOpen, setSearchOpen] = useState(false);
   const [messageQuery, setMessageQuery] = useState("");
@@ -154,7 +158,15 @@ export function ChatWindow({
   const [miniPanel, setMiniPanel] = useState<string | null>(null);
   const [toolPanel, setToolPanel] = useState<"contact" | "poll" | "event" | "sticker" | "emoji" | null>(null);
   const [uploading, setUploading] = useState(false);
-  const [callSeconds, setCallSeconds] = useState(0);
+  const [dragging, setDragging] = useState(false);
+  const [confirmBlock, setConfirmBlock] = useState(false);
+  const dragDepth = useRef(0);
+  const fileBatches = useRef(new Set<number>());
+  const moreTrigger = useRef<HTMLButtonElement>(null);
+  const attachTrigger = useRef<HTMLButtonElement>(null);
+  const composer = useRef<HTMLTextAreaElement>(null);
+  const messageSearchInput = useRef<HTMLInputElement>(null);
+  const searchTrigger = useRef<HTMLButtonElement>(null);
   const [contactForm, setContactForm] = useState({ name: "", phone: "", email: "" });
   const [pollForm, setPollForm] = useState({ question: "", options: ["", ""] });
   const [eventForm, setEventForm] = useState({ title: "", date: "", time: "", location: "", notes: "" });
@@ -167,9 +179,6 @@ export function ChatWindow({
   const mediaInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const audioInputRef = useRef<HTMLInputElement | null>(null);
-  const localVideoRef = useRef<HTMLVideoElement | null>(null);
-  const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
-  const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const chatId = selectedChat?.id;
   const voice = useVoiceDraft(chatId, setMiniPanel);
   const search = useMessageSearch(chatId, searchOpen ? messageQuery : "", online);
@@ -234,6 +243,9 @@ export function ChatWindow({
       setToolPanel(null);
       setMiniPanel(null);
       setUploading(false);
+      setDragging(false);
+      dragDepth.current = 0;
+      setConfirmBlock(false);
       setContactForm({ name: "", phone: "", email: "" });
       setPollForm({ question: "", options: ["", ""] });
       setEventForm({ title: "", date: "", time: "", location: "", notes: "" });
@@ -294,65 +306,65 @@ export function ChatWindow({
   }, [filteredMessages, onVisibleMessages]);
 
   useEffect(() => {
-    if (callState?.status !== "active") {
-      setCallSeconds(0);
-      return;
-    }
-
-    const timer = window.setInterval(() => {
-      setCallSeconds((seconds) => seconds + 1);
-    }, 1000);
-
-    return () => window.clearInterval(timer);
-  }, [callState?.status, callState?.chatId]);
+    if (searchOpen) messageSearchInput.current?.focus();
+  }, [searchOpen]);
 
   useEffect(() => {
-    if (localVideoRef.current) {
-      localVideoRef.current.srcObject = localCallStream;
+    if (!moreOpen && !attachMenuOpen) return;
+    function dismiss(event: PointerEvent) {
+      if (event.target instanceof Element && event.target.closest("[data-chat-popover]")) return;
+      setMoreOpen(false);
+      setAttachMenuOpen(false);
     }
-  }, [localCallStream]);
-
-  useEffect(() => {
-    if (remoteVideoRef.current) {
-      remoteVideoRef.current.srcObject = remoteCallStream;
-    }
-    if (remoteAudioRef.current) {
-      remoteAudioRef.current.srcObject = remoteCallStream;
-    }
-  }, [remoteCallStream]);
+    document.addEventListener("pointerdown", dismiss);
+    return () => document.removeEventListener("pointerdown", dismiss);
+  }, [moreOpen, attachMenuOpen]);
 
   if (!selectedChat) {
-    return (
-      <section className="chatty-grid hidden h-full flex-1 items-center justify-center bg-emerald-50 dark:bg-zinc-950 lg:flex">
-        <div className="max-w-md text-center">
-          <div className="mx-auto mb-5 flex h-24 w-24 items-center justify-center rounded-[2rem] bg-emerald-500 text-white shadow-2xl shadow-emerald-500/25">
-            <Send size={42} />
-          </div>
-          <h1 className="text-4xl font-black text-zinc-950 dark:text-white">
-            Welcome to Chatty
-          </h1>
-          <p className="mt-3 text-zinc-500 dark:text-zinc-400">
-            Search a user, start a conversation, and send real-time messages
-            with online status and typing indicators.
-          </p>
-        </div>
-      </section>
-    );
+    return <section className="chat-window workspace-empty" aria-label="Conversation">
+      <div className="workspace-empty-card">
+        <div className="empty-orbit" aria-hidden="true"><MessageCircle size={37} strokeWidth={1.6} /></div>
+        <h2>Open a conversation</h2>
+        <p className="muted">Pick a chat or search for someone to start messaging.</p>
+      </div>
+    </section>;
   }
 
   const display = getChatDisplay(selectedChat, currentUser.id);
+  const membership = selectedChat.members.find((member) => member.userId === currentUser.id);
 
-  async function uploadFiles(files: FileList | null, kind: UploadKind) {
-    const selectedFiles = Array.from(files || []);
-    if (selectedFiles.length === 0) return;
-
+  async function uploadFiles(files: FileList | null, kind?: UploadKind) {
+    const selectedFiles = Array.from(files ?? []);
+    if (!selectedFiles.length || !chatId || fileBatches.current.has(chatId)) return;
+    fileBatches.current.add(chatId);
     setUploading(true);
     try {
       for (const file of selectedFiles) {
-        await onUploadAndSendFile(file, kind);
+        const category = kind ?? droppedFileKind(file);
+        await onUploadAndSendFile(file, category);
       }
     } finally {
+      fileBatches.current.delete(chatId);
       if (currentChat.current === chatId) setUploading(false);
+    }
+  }
+
+  function handleDrag(event: DragEvent<HTMLElement>, phase: "enter" | "over" | "leave" | "drop") {
+    if (!event.dataTransfer.types.includes("Files")) return;
+    event.preventDefault();
+    if (phase === "enter") {
+      dragDepth.current++;
+      setDragging(true);
+    } else if (phase === "leave") {
+      dragDepth.current = Math.max(0, dragDepth.current - 1);
+      if (!dragDepth.current) setDragging(false);
+    } else if (phase === "drop") {
+      dragDepth.current = 0;
+      setDragging(false);
+      if (uploading) setMiniPanel("Wait for the current attachments to finish queuing.");
+      else void uploadFiles(event.dataTransfer.files);
+    } else {
+      event.dataTransfer.dropEffect = uploading ? "none" : "copy";
     }
   }
 
@@ -520,135 +532,83 @@ export function ChatWindow({
   ];
 
   return (
-    <section className="flex h-full min-w-0 flex-1 flex-col bg-emerald-50 dark:bg-zinc-950">
-      <header className="relative flex min-h-16 items-center justify-between gap-2 border-b border-zinc-200 bg-white px-2 py-2 dark:border-zinc-800 dark:bg-zinc-950 sm:px-4 sm:py-3">
-        <div className="flex min-w-0 items-center gap-2 sm:gap-3">
-          <button
-            onClick={onBackToChats}
-            className="rounded-full p-2 text-zinc-500 transition hover:bg-zinc-100 dark:hover:bg-zinc-900 lg:hidden"
-            title="Back to chats"
-          >
-            <ArrowLeft size={20} />
-          </button>
-
-          <Avatar
-            name={display.title}
-            image={display.image}
-            online={display.subtitle === "Online"}
-          />
-
-          <div className="min-w-0">
-            <h2 className="truncate font-black text-zinc-950 dark:text-white">
-              {display.title}
-            </h2>
-            <p className="truncate text-xs text-emerald-600 dark:text-emerald-400">
-              {typingText || display.subtitle}
-            </p>
-          </div>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-0.5 text-zinc-500 sm:gap-1">
-          <button
-            onClick={() => onStartCall("voice")}
-            disabled={selectedChat.type !== "DIRECT" || !!callState}
-            className="rounded-full p-2 transition hover:bg-zinc-100 dark:hover:bg-zinc-900"
-            title="Voice call"
-          >
-            <Phone size={19} />
-          </button>
-
-          <button
-            onClick={() => onStartCall("video")}
-            disabled={selectedChat.type !== "DIRECT" || !!callState}
-            className="rounded-full p-2 transition hover:bg-zinc-100 dark:hover:bg-zinc-900"
-            title="Video call"
-          >
-            <Video size={19} />
-          </button>
-
-          <button
-            onClick={() => setSearchOpen((value) => !value)}
-            className="rounded-full p-2 transition hover:bg-zinc-100 dark:hover:bg-zinc-900"
-            title="Search messages"
-          >
-            <Search size={19} />
-          </button>
-
-          <button
-            onClick={() => setMoreOpen((value) => !value)}
-            className="rounded-full p-2 transition hover:bg-zinc-100 dark:hover:bg-zinc-900"
-            title="More"
-          >
-            <MoreVertical size={19} />
-          </button>
-        </div>
-
-        {moreOpen && (
-          <div className="absolute right-4 top-14 z-20 w-56 overflow-hidden rounded-2xl border border-zinc-200 bg-white p-2 shadow-2xl dark:border-zinc-800 dark:bg-zinc-900">
-            <button
-              onClick={() => {
-                onTogglePin?.();
-                setMoreOpen(false);
-              }}
-              className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm font-bold hover:bg-emerald-50 dark:hover:bg-emerald-950/30"
-            >
-              <Pin size={16} /> Pin / unpin chat
-            </button>
-
-            <button
-              onClick={() => {
-                onToggleArchive?.();
-                setMoreOpen(false);
-              }}
-              className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm font-bold hover:bg-emerald-50 dark:hover:bg-emerald-950/30"
-            >
-              <Archive size={16} /> Archive chat
-            </button>
-
-            {selectedChat.type === "DIRECT" && (
-              <button
-                onClick={() => {
-                  onBlockUser?.();
-                  setMoreOpen(false);
-                }}
-                className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm font-bold text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30"
-              >
-                <ShieldX size={16} /> Block user
+    <section className="chat-window" aria-label={display.title + " conversation"}
+      onDragEnter={(event) => handleDrag(event, "enter")} onDragOver={(event) => handleDrag(event, "over")}
+      onDragLeave={(event) => handleDrag(event, "leave")} onDrop={(event) => handleDrag(event, "drop")}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || toolPanel || confirmBlock) return;
+        if (moreOpen) { setMoreOpen(false); moreTrigger.current?.focus(); }
+        else if (attachMenuOpen) { setAttachMenuOpen(false); attachTrigger.current?.focus(); }
+        else if (searchOpen) { setMessageQuery(""); setSearchOpen(false); searchTrigger.current?.focus(); }
+      }}>
+      <header className="chat-header">
+        <button type="button" onClick={onBackToChats} className="icon-button chat-back" aria-label="Back to chats" title="Back to chats"><ArrowLeft size={19} /></button>
+        <button type="button" className="chat-identity" onClick={onOpenDetails} aria-label={selectedChat.type === "GROUP" ? "Group info" : "Contact info"}>
+          <Avatar name={display.title} image={display.image} online={display.subtitle === "Online"} />
+          <span>
+            <span className="chat-title">{display.title}</span>
+            <span className="chat-subtitle" data-online={display.subtitle === "Online" || !!typingText}>{typingText || display.subtitle}</span>
+          </span>
+        </button>
+        <div className="chat-actions">
+          {selectedChat.type === "DIRECT" && <>
+            <button type="button" onClick={() => onStartCall("voice")} disabled={callBusy}
+              className="icon-button" aria-label="Voice call" title="Voice call"><Phone size={18} /></button>
+            <button type="button" onClick={() => onStartCall("video")} disabled={callBusy}
+              className="icon-button" aria-label="Video call" title="Video call"><Video size={19} /></button>
+          </>}
+          <button type="button" ref={searchTrigger} onClick={() => setSearchOpen((value) => !value)}
+            className="icon-button" aria-label="Search messages" title="Search messages" aria-expanded={searchOpen}><Search size={19} /></button>
+          <div className="chat-more" data-chat-popover>
+            <button type="button" ref={moreTrigger} onClick={() => { setMoreOpen((value) => !value); setAttachMenuOpen(false); }}
+              className="icon-button" aria-label="Conversation actions" title="Conversation actions" aria-expanded={moreOpen}><MoreVertical size={20} /></button>
+            {moreOpen && <div className="floating-menu">
+              <button type="button" onClick={() => { setMoreOpen(false); moreTrigger.current?.focus(); onOpenDetails(); }}>
+                <Info size={17} /> {selectedChat.type === "GROUP" ? "Group info" : "Contact info"}
               </button>
-            )}
+              <button type="button" onClick={() => { setMoreOpen(false); moreTrigger.current?.focus(); onTogglePin?.(); }}>
+                <Pin size={17} />{membership?.isPinned ? "Unpin chat" : "Pin chat"}
+              </button>
+              <button type="button" onClick={() => { setMoreOpen(false); moreTrigger.current?.focus(); onToggleArchive?.(); }}>
+                <Archive size={17} />{membership?.isArchived ? "Unarchive chat" : "Archive chat"}
+              </button>
+              {selectedChat.type === "DIRECT" && <button type="button" className="danger-text" onClick={() => {
+                setMoreOpen(false); moreTrigger.current?.focus(); setConfirmBlock(true);
+              }}><ShieldX size={17} />Block user</button>}
+            </div>}
           </div>
-        )}
+        </div>
       </header>
 
-      {searchOpen && (
-        <div className="flex items-center gap-2 border-b border-zinc-200 bg-white px-4 py-3 dark:border-zinc-800 dark:bg-zinc-950">
-          <Search size={18} className="text-zinc-400" />
-
-          <input
-            value={messageQuery}
-            maxLength={200}
-            onChange={(event) => setMessageQuery(event.target.value)}
-            className="flex-1 rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm outline-none focus:border-emerald-500 dark:border-zinc-800 dark:bg-zinc-900"
-            placeholder="Search in this chat"
-          />
-
-          <button
-            onClick={() => {
-              setMessageQuery("");
-              setSearchOpen(false);
-            }}
-            aria-label="Close message search"
-            className="rounded-full p-2 hover:bg-zinc-100 dark:hover:bg-zinc-900"
-          >
-            <X size={18} />
-          </button>
+      {confirmBlock && <Dialog title={"Block " + display.title + "?"}
+        description="This contact will no longer be able to message or call you." onClose={() => setConfirmBlock(false)}>
+        <div className="dialog-actions">
+          <button type="button" className="btn-secondary" onClick={() => setConfirmBlock(false)}>Cancel</button>
+          <button type="button" className="btn-secondary danger-text" onClick={() => { setConfirmBlock(false); onBlockUser?.(); }}>Block user</button>
         </div>
-      )}
+      </Dialog>}
 
-      {miniPanel && (
+      {searchOpen && <div className="message-search">
+        <div className="search-field">
+          <Search size={16} aria-hidden="true" />
+          <input type="search" ref={messageSearchInput} value={messageQuery} maxLength={200} aria-label="Search in this chat"
+            onChange={(event) => setMessageQuery(event.target.value)} placeholder="Search in this chat" />
+        </div>
+        <button type="button" className="icon-button" aria-label="Close message search" onClick={() => {
+          setMessageQuery(""); setSearchOpen(false); searchTrigger.current?.focus();
+        }}><X size={18} /></button>
+      </div>}
+
+      {!online && <div className="offline-strip" role="status">You’re offline. Messages will send when you reconnect.</div>}
+      {dragging && <div className="drop-overlay" aria-hidden="true">
+        <div><CloudUpload size={35} /><strong>Drop files to send to {display.title}</strong></div>
+      </div>}
+
+      {miniPanel && !toolPanel && (
         <div className="mx-2 mt-2 flex max-w-4xl items-center justify-between rounded-2xl border border-emerald-500/20 bg-emerald-500/10 px-3 py-2 text-sm font-semibold text-emerald-700 dark:text-emerald-300 sm:mx-auto sm:mt-3 sm:w-[92%] sm:px-4 sm:py-3">
           <span>{miniPanel}</span>
           <button
+            aria-label="Dismiss message"
             onClick={() => setMiniPanel(null)}
             className="rounded-full p-1 hover:bg-emerald-500/10"
           >
@@ -658,13 +618,13 @@ export function ChatWindow({
       )}
 
       {uploading && (
-        <div className="mx-2 mt-2 max-w-4xl rounded-2xl border border-emerald-500/20 bg-white px-3 py-2 text-sm font-black text-emerald-600 shadow-sm dark:bg-zinc-900 dark:text-emerald-300 sm:mx-auto sm:mt-3 sm:w-[92%] sm:px-4 sm:py-3">
+        <div className="chat-feedback" role="status">
           Saving attachment…
         </div>
       )}
 
       {voice.recording && (
-        <div className="mx-2 mt-2 flex max-w-4xl flex-wrap items-center justify-between gap-2 rounded-2xl border border-red-500/20 bg-red-50 px-3 py-2 text-sm font-black text-red-600 shadow-sm dark:bg-red-950/20 dark:text-red-300 sm:mx-auto sm:mt-3 sm:w-[92%] sm:gap-3 sm:px-4 sm:py-3">
+        <div className="voice-tray">
           <span className="flex items-center gap-2">
             <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-red-500" />
             Recording voice {formatRecordingSeconds(voice.seconds)}
@@ -673,14 +633,14 @@ export function ChatWindow({
             <button
               type="button"
               onClick={voice.discard}
-              className="rounded-full border border-red-500/30 px-3 py-1.5 text-xs hover:bg-red-100 dark:hover:bg-red-950/40"
+              className="btn-secondary"
             >
               Cancel
             </button>
             <button
               type="button"
               onClick={voice.stop}
-              className="rounded-full bg-red-500 px-3 py-1.5 text-xs text-white hover:bg-red-600"
+              className="btn-primary"
             >
               Stop and preview
             </button>
@@ -689,191 +649,42 @@ export function ChatWindow({
       )}
 
       {voice.preview && (
-        <div className="mx-2 mt-2 flex flex-wrap items-center gap-2 rounded-2xl border border-emerald-500/20 bg-white px-3 py-2 dark:bg-zinc-900 sm:mx-auto sm:w-[92%] sm:max-w-4xl">
-          <audio controls preload="metadata" src={voice.preview.url} aria-label="Voice message preview" className="max-w-full flex-1" />
-          <button type="button" onClick={voice.discard} disabled={uploading} className="px-2 text-sm font-semibold text-zinc-500">Discard</button>
+        <div className="voice-tray">
+          <span className="voice-preview-label"><Headphones size={17} /> Voice preview <span className="muted">{formatRecordingSeconds(voice.preview.seconds)}</span></span>
+          <audio controls preload="metadata" src={voice.preview.url} aria-label="Voice message preview" className="voice-player" />
+          <button type="button" onClick={voice.discard} disabled={uploading} className="btn-secondary">Discard</button>
           <button type="button" onClick={() => void sendVoiceDraft()} disabled={uploading}
-            className="rounded-full bg-emerald-500 px-3 py-1.5 text-sm font-bold text-white disabled:opacity-60">Send voice note</button>
-        </div>
-      )}
-
-      {callState && (
-        <div
-          className={`mx-2 mt-2 max-w-4xl overflow-hidden rounded-2xl border border-emerald-500/20 bg-zinc-950 text-white shadow-2xl sm:mx-auto sm:mt-3 sm:w-[92%] ${
-            callState.type === "video" ? "flex h-[min(48dvh,520px)] min-h-[300px] flex-col sm:h-[min(62vh,560px)] sm:min-h-[360px]" : ""
-          }`}
-        >
-          <audio ref={remoteAudioRef} autoPlay />
-
-          {callState.type === "video" ? (
-            <div className="relative min-h-0 flex-1 bg-zinc-900">
-              {remoteCallStream ? (
-                <video ref={remoteVideoRef} autoPlay playsInline className="h-full w-full object-cover" />
-              ) : (
-                <div className="flex h-full items-center justify-center">
-                  <div className="text-center">
-                    <Avatar name={callState.peerUser?.name || "Caller"} image={callState.peerUser?.avatarUrl} size="lg" />
-                    <p className="mt-3 text-sm font-black">{callState.peerUser?.name || "Connecting..."}</p>
-                    <p className="text-xs text-zinc-400">{callState.status === "incoming" ? "Incoming video call" : "Waiting for video..."}</p>
-                  </div>
-                </div>
-              )}
-
-              {localCallStream && (
-                <div className="absolute bottom-4 right-4 overflow-hidden rounded-2xl border border-white/20 bg-zinc-800 shadow-xl">
-                  <video
-                    ref={localVideoRef}
-                    autoPlay
-                    muted
-                    playsInline
-                    className="h-28 w-20 object-cover sm:h-36 sm:w-28"
-                  />
-                  <div className="absolute inset-x-0 bottom-0 bg-black/60 px-2 py-1 text-center text-[10px] font-black">
-                    {callScreenSharing ? "Screen" : callCameraOff ? "Camera off" : "You"}
-                  </div>
-                </div>
-              )}
-            </div>
-          ) : (
-            <div className="flex items-center gap-4 bg-zinc-900 p-5">
-              <Avatar name={callState.peerUser?.name || "Caller"} image={callState.peerUser?.avatarUrl} size="lg" />
-              <div>
-                <p className="font-black">{callState.peerUser?.name || "Unknown user"}</p>
-                <p className="text-sm text-zinc-400">
-                  {callState.status === "incoming" && "Incoming voice call"}
-                  {callState.status === "calling" && "Calling..."}
-                  {callState.status === "active" && "Voice call active"}
-                </p>
-              </div>
-            </div>
-          )}
-
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-zinc-950/95 p-2 sm:gap-3 sm:p-4">
-            <div className="flex items-center gap-2 text-xs font-black sm:text-sm">
-              {callState.type === "video" ? <Video size={18} /> : <PhoneCall size={18} />}
-              <span>
-                {callState.status === "incoming" && "Incoming call"}
-                {callState.status === "calling" && "Calling"}
-                {callState.status === "active" && "Connected"}
-              </span>
-              {callState.status === "active" && (
-                <span className="rounded-full bg-white/10 px-2 py-0.5 text-xs text-zinc-300">
-                  {formatRecordingSeconds(callSeconds)}
-                </span>
-              )}
-            </div>
-
-            {callState.status === "incoming" ? (
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={onRejectCall}
-                  className="rounded-full bg-red-500 px-4 py-2 text-sm font-black text-white hover:bg-red-600"
-                >
-                  Decline
-                </button>
-                <button
-                  type="button"
-                  onClick={onAcceptCall}
-                  className="rounded-full bg-emerald-500 px-4 py-2 text-sm font-black text-white hover:bg-emerald-600"
-                >
-                  Accept
-                </button>
-              </div>
-            ) : (
-              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-                <button
-                  type="button"
-                  onClick={onToggleCallMute}
-                  className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-2 text-xs font-black transition sm:gap-2 sm:px-3 sm:text-sm ${
-                    callMuted ? "bg-red-500 text-white hover:bg-red-600" : "bg-white/10 text-white hover:bg-white/15"
-                  }`}
-                  title={callMuted ? "Unmute microphone" : "Mute microphone"}
-                >
-                  {callMuted ? <MicOff size={16} /> : <Mic size={16} />}
-                  {callMuted ? "Muted" : "Mute"}
-                </button>
-
-                {callState.type === "video" && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={onToggleCallCamera}
-                      disabled={callScreenSharing}
-                      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-2 text-xs font-black transition disabled:cursor-not-allowed disabled:opacity-50 sm:gap-2 sm:px-3 sm:text-sm ${
-                        callCameraOff ? "bg-red-500 text-white hover:bg-red-600" : "bg-white/10 text-white hover:bg-white/15"
-                      }`}
-                      title={callScreenSharing ? "Stop screen sharing before changing camera" : callCameraOff ? "Turn camera on" : "Turn camera off"}
-                    >
-                      {callCameraOff ? <VideoOff size={16} /> : <Video size={16} />}
-                      {callCameraOff ? "Camera off" : "Camera"}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={onToggleScreenShare}
-                      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-2 text-xs font-black transition sm:gap-2 sm:px-3 sm:text-sm ${
-                        callScreenSharing ? "bg-emerald-500 text-white hover:bg-emerald-600" : "bg-white/10 text-white hover:bg-white/15"
-                      }`}
-                      title={callScreenSharing ? "Stop sharing screen" : "Share screen"}
-                    >
-                      {callScreenSharing ? <MonitorOff size={16} /> : <Monitor size={16} />}
-                      {callScreenSharing ? "Stop share" : "Share"}
-                    </button>
-                  </>
-                )}
-
-                <button
-                  type="button"
-                  onClick={onEndCall}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-red-500 px-3 py-2 text-xs font-black text-white hover:bg-red-600 sm:gap-2 sm:px-4 sm:text-sm"
-                >
-                  <PhoneOff size={16} /> Hang up
-                </button>
-              </div>
-            )}
-          </div>
+            className="btn-primary">Send voice note</button>
         </div>
       )}
 
       {toolPanel && (
-        <div className="mx-2 mt-2 max-h-[45dvh] max-w-4xl overflow-y-auto rounded-2xl border border-zinc-200 bg-white p-3 shadow-xl dark:border-zinc-800 dark:bg-zinc-900 sm:mx-auto sm:mt-3 sm:w-[92%] sm:p-4">
-          <div className="mb-3 flex items-center justify-between">
-            <p className="font-black text-zinc-950 dark:text-white">
-              {toolPanel === "contact" && "Send contact"}
-              {toolPanel === "poll" && "Create poll"}
-              {toolPanel === "event" && "Add event"}
-              {toolPanel === "sticker" && "Send sticker"}
-              {toolPanel === "emoji" && "Pick emoji"}
-            </p>
-            <button onClick={() => setToolPanel(null)} className="rounded-full p-1 text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800">
-              <X size={18} />
-            </button>
-          </div>
-
+        <Dialog title={{ contact: "Share a contact", poll: "Create a poll", event: "Share an event",
+          sticker: "Send a sticker", emoji: "Choose emoji" }[toolPanel]} onClose={() => { setToolPanel(null); setMiniPanel(null); }}>
+          {miniPanel && <p className="form-error mb-3" role="alert">{miniPanel}</p>}
           {toolPanel === "contact" && (
             <form onSubmit={submitContact} className="grid gap-2 sm:grid-cols-3">
               <input
                 value={contactForm.name}
                 onChange={(event) => setContactForm((form) => ({ ...form, name: event.target.value }))}
-                className="rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm outline-none focus:border-emerald-500 dark:border-zinc-800 dark:bg-zinc-950"
-                placeholder="Contact name"
+                className="form-input"
+                placeholder="Contact name" aria-label="Contact name"
                 required
               />
               <input
                 value={contactForm.phone}
                 onChange={(event) => setContactForm((form) => ({ ...form, phone: event.target.value }))}
-                className="rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm outline-none focus:border-emerald-500 dark:border-zinc-800 dark:bg-zinc-950"
-                placeholder="Phone number"
+                className="form-input"
+                placeholder="Phone number" aria-label="Phone number" type="tel"
                 required
               />
               <input
                 value={contactForm.email}
                 onChange={(event) => setContactForm((form) => ({ ...form, email: event.target.value }))}
-                className="rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm outline-none focus:border-emerald-500 dark:border-zinc-800 dark:bg-zinc-950"
-                placeholder="Email optional"
+                className="form-input"
+                placeholder="Email optional" aria-label="Email optional" type="email"
               />
-              <button className="rounded-xl bg-emerald-500 px-4 py-2 text-sm font-black text-white sm:col-span-3">
+              <button className="btn-primary sm:col-span-3">
                 Send contact
               </button>
             </form>
@@ -885,8 +696,8 @@ export function ChatWindow({
                 value={pollForm.question}
                 maxLength={300}
                 onChange={(event) => setPollForm((form) => ({ ...form, question: event.target.value }))}
-                className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm outline-none focus:border-emerald-500 dark:border-zinc-800 dark:bg-zinc-950"
-                placeholder="Poll question"
+                className="form-input"
+                placeholder="Poll question" aria-label="Poll question"
                 required
               />
               {pollForm.options.map((option, index) => (
@@ -899,8 +710,8 @@ export function ChatWindow({
                       options: form.options.map((item, itemIndex) => (itemIndex === index ? event.target.value : item))
                     }))
                   }
-                  className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm outline-none focus:border-emerald-500 dark:border-zinc-800 dark:bg-zinc-950"
-                  placeholder={`Option ${index + 1}`}
+                  className="form-input"
+                  placeholder={`Option ${index + 1}`} aria-label={`Option ${index + 1}`}
                   required={index < 2}
                 />
               ))}
@@ -909,11 +720,11 @@ export function ChatWindow({
                   type="button"
                   onClick={() => setPollForm((form) => ({ ...form, options: [...form.options, ""] }))}
                   disabled={pollForm.options.length >= 20}
-                  className="rounded-xl border border-zinc-200 px-4 py-2 text-sm font-black text-zinc-600 dark:border-zinc-800 dark:text-zinc-200"
+                  className="btn-secondary"
                 >
                   Add option
                 </button>
-                <button className="flex-1 rounded-xl bg-emerald-500 px-4 py-2 text-sm font-black text-white">
+                <button className="btn-primary flex-1">
                   Send poll
                 </button>
               </div>
@@ -925,36 +736,36 @@ export function ChatWindow({
               <input
                 value={eventForm.title}
                 onChange={(event) => setEventForm((form) => ({ ...form, title: event.target.value }))}
-                className="rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm outline-none focus:border-emerald-500 dark:border-zinc-800 dark:bg-zinc-950 sm:col-span-2"
-                placeholder="Event title"
+                className="form-input sm:col-span-2"
+                placeholder="Event title" aria-label="Event title"
                 required
               />
               <input
                 value={eventForm.date}
                 onChange={(event) => setEventForm((form) => ({ ...form, date: event.target.value }))}
-                type="date"
-                className="rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm outline-none focus:border-emerald-500 dark:border-zinc-800 dark:bg-zinc-950"
+                type="date" aria-label="Event date"
+                className="form-input"
                 required
               />
               <input
                 value={eventForm.time}
                 onChange={(event) => setEventForm((form) => ({ ...form, time: event.target.value }))}
-                type="time"
-                className="rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm outline-none focus:border-emerald-500 dark:border-zinc-800 dark:bg-zinc-950"
+                type="time" aria-label="Event time"
+                className="form-input"
               />
               <input
                 value={eventForm.location}
                 onChange={(event) => setEventForm((form) => ({ ...form, location: event.target.value }))}
-                className="rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm outline-none focus:border-emerald-500 dark:border-zinc-800 dark:bg-zinc-950 sm:col-span-2"
-                placeholder="Location optional"
+                className="form-input sm:col-span-2"
+                placeholder="Location optional" aria-label="Location optional"
               />
               <input
                 value={eventForm.notes}
                 onChange={(event) => setEventForm((form) => ({ ...form, notes: event.target.value }))}
-                className="rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm outline-none focus:border-emerald-500 dark:border-zinc-800 dark:bg-zinc-950 sm:col-span-2"
-                placeholder="Notes optional"
+                className="form-input sm:col-span-2"
+                placeholder="Notes optional" aria-label="Notes optional"
               />
-              <button className="rounded-xl bg-emerald-500 px-4 py-2 text-sm font-black text-white sm:col-span-2">
+              <button className="btn-primary sm:col-span-2">
                 Send event
               </button>
             </form>
@@ -965,7 +776,7 @@ export function ChatWindow({
               <div className="flex gap-2 overflow-x-auto pb-1">
                 {stickerPacks.map((pack) => (
                   <button
-                    key={pack.id}
+                    key={pack.id} aria-pressed={activeStickerPack === pack.id}
                     onClick={() => setActiveStickerPack(pack.id)}
                     className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-black transition ${
                       activeStickerPack === pack.id
@@ -978,7 +789,7 @@ export function ChatWindow({
                 ))}
               </div>
 
-              <div className="grid max-h-72 grid-cols-4 gap-2 overflow-y-auto sm:grid-cols-8">
+              <div className="sticker-grid">
                 {stickerOptions.map((sticker) => (
                   <button
                     key={sticker}
@@ -997,8 +808,8 @@ export function ChatWindow({
               <input
                 value={emojiQuery}
                 onChange={(event) => setEmojiQuery(event.target.value)}
-                className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm outline-none focus:border-emerald-500 dark:border-zinc-800 dark:bg-zinc-950"
-                placeholder="Search emojis by category or paste emoji"
+                className="form-input"
+                placeholder="Search emojis by category or paste emoji" aria-label="Search emojis by category or paste emoji"
               />
 
               <div className="flex gap-2 overflow-x-auto pb-1">
@@ -1020,7 +831,7 @@ export function ChatWindow({
 
                 {emojiCategories.map((category) => (
                   <button
-                    key={category.id}
+                    key={category.id} aria-pressed={activeEmojiCategory === category.id}
                     onClick={() => {
                       setActiveEmojiCategory(category.id);
                       setEmojiQuery("");
@@ -1036,7 +847,7 @@ export function ChatWindow({
                 ))}
               </div>
 
-              <div className="grid max-h-72 grid-cols-8 gap-1 overflow-y-auto sm:grid-cols-12">
+              <div className="emoji-grid">
                 {emojiOptions.map((emoji) => (
                   <button
                     key={emoji}
@@ -1053,44 +864,54 @@ export function ChatWindow({
               )}
             </div>
           )}
-        </div>
+        </Dialog>
       )}
 
       <div ref={list} onScroll={(event) => {
         if (search.searching) return;
         const container = event.currentTarget;
         sticky.current = container.scrollHeight - container.clientHeight - container.scrollTop < 100;
-      }} className="chatty-grid min-h-0 flex-1 overflow-y-auto px-2 py-3 sm:px-4 sm:py-5">
-        <div className="mx-auto flex max-w-4xl flex-col gap-2 sm:gap-3">
+      }} className="chat-timeline" aria-label="Message history">
+        <div className="chat-messages">
           {(search.searching ? search.hasOlder : hasOlder) && (
             <button type="button" onClick={() => void loadMore()} disabled={paginating}
-              className="self-center rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-zinc-600 shadow-sm disabled:opacity-60 dark:bg-zinc-900 dark:text-zinc-200">
+              className="btn-secondary history-page">
               {paginating ? "Loading…" : search.searching ? "Older results" : "Load older messages"}
             </button>
           )}
           {search.searching && search.error && <p role="status" className="text-center text-sm text-zinc-500">{search.error}</p>}
-          {filteredMessages.map((message) => (
-            <div key={message.id} data-message-id={message.id}>
-              <MessageBubble
-                message={message}
-                isMine={message.senderId === currentUser.id}
-                currentUserId={currentUser.id}
-                members={selectedChat.members}
-                onEdit={onEditMessage}
-                onDelete={onDeleteMessage}
-                onReact={onReactToMessage}
-              />
-            </div>
+          {filteredMessages.map((message, index) => (
+            <Fragment key={message.id}>
+              {!search.searching && (index === 0 ||
+                new Date(filteredMessages[index - 1].createdAt).toDateString() !== new Date(message.createdAt).toDateString()) &&
+                <div className="timeline-day"><time dateTime={message.createdAt}>{formatDay(message.createdAt)}</time></div>}
+              <div data-message-id={message.id}>
+                <MessageBubble
+                  message={message}
+                  isMine={message.senderId === currentUser.id}
+                  currentUserId={currentUser.id}
+                  group={selectedChat.type === "GROUP"}
+                  members={selectedChat.members}
+                  onEdit={onEditMessage}
+                  onDelete={onDeleteMessage}
+                  onReact={onReactToMessage}
+                />
+              </div>
+            </Fragment>
           ))}
 
-          {filteredMessages.length === 0 && !(search.searching ? search.error : pendingMessages.length) && (
-            <p className="mt-10 text-center text-sm text-zinc-400">
-              {search.loading ? "Searching…" : "No messages found."}
-            </p>
+          {filteredMessages.length === 0 && (
+            search.searching ? (search.loading ? <TimelineSkeleton /> : !search.error && <EmptyState title="No matching messages" icon={Search} />)
+              : loadingHistory && online ? <TimelineSkeleton />
+              : historyError ? <EmptyState title="Couldn’t load messages" description={historyError} icon={CircleAlert}>
+                <button type="button" className="btn-secondary" onClick={onRetryHistory}>Try again</button>
+              </EmptyState>
+              : !pendingMessages.length && <EmptyState title={online ? "Start the conversation" : "Message history unavailable"}
+                description={online ? "Send a message to get things going." : "Connect to load previous messages. You can still queue a new message."} />
           )}
 
           {!search.searching && pendingMessages.map((entry) => (
-            <div key={entry.id} data-queued-message={entry.id} className="max-w-[85%] self-end rounded-3xl rounded-br-md bg-emerald-500 px-4 py-2 text-white">
+            <div key={entry.id} data-queued-message={entry.id} className="queued-message">
               <p className="whitespace-pre-wrap break-words text-sm">{queuedLabel(entry)}</p>
               <div className="mt-1 flex flex-wrap items-center justify-end gap-2 text-xs text-white/90">
                 <span role="status" title={entry.failure}>
@@ -1108,8 +929,8 @@ export function ChatWindow({
         </div>
       </div>
 
-      <footer className="border-t border-zinc-200 bg-white px-2 py-2 dark:border-zinc-800 dark:bg-zinc-950 sm:px-4 sm:py-3">
-        <div className="mx-auto flex max-w-4xl items-center gap-1.5 sm:gap-2">
+      <footer className="chat-footer">
+        <div className="composer">
           <input
             key={`document:${chatId}`}
             ref={documentInputRef}
@@ -1149,67 +970,38 @@ export function ChatWindow({
             onChange={handleAudioChange}
           />
 
-          <button
-            onClick={() => setToolPanel((panel) => (panel === "emoji" ? null : "emoji"))}
-            className="rounded-full p-2.5 text-zinc-500 transition hover:bg-zinc-100 dark:hover:bg-zinc-900 sm:p-3"
-            title="Emoji"
-          >
-            <Smile size={20} />
-          </button>
+          <button type="button" onClick={() => { setMiniPanel(null); setToolPanel("emoji"); }}
+            className="icon-button" aria-label="Emoji" title="Emoji"><Smile size={20} /></button>
 
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => setAttachMenuOpen((prev) => !prev)}
-              className="rounded-full p-2.5 text-zinc-500 transition hover:bg-zinc-100 dark:hover:bg-zinc-900 sm:p-3"
-              title="Attach"
-            >
-              <Paperclip size={20} />
-            </button>
-
-            {attachMenuOpen && (
-              <div className="absolute bottom-12 left-0 z-50 w-72 max-w-[calc(100vw-1rem)] overflow-hidden rounded-2xl border border-zinc-200 bg-white p-2 shadow-2xl dark:border-zinc-800 dark:bg-[#111111] sm:bottom-14 sm:w-64">
-                {attachmentOptions.map((item) => {
-                  const Icon = item.icon;
-
-                  return (
-                    <button
-                      key={item.label}
-                      type="button"
-                      onClick={() => {
-                        item.onClick();
-                        setAttachMenuOpen(false);
-                      }}
-                      className="flex w-full items-center gap-4 rounded-xl px-4 py-3 text-left text-sm font-semibold text-zinc-800 transition hover:bg-zinc-100 dark:text-zinc-100 dark:hover:bg-zinc-900"
-                    >
-                      <Icon size={22} className={item.color} />
-                      <span>{item.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
+          <div className="composer-attachment" data-chat-popover>
+            <button type="button" ref={attachTrigger} disabled={uploading}
+              onClick={() => { setAttachMenuOpen((previous) => !previous); setMoreOpen(false); }}
+              className="icon-button" aria-label="Attach" title="Attach" aria-expanded={attachMenuOpen}><Paperclip size={20} /></button>
+            {attachMenuOpen && <div className="floating-menu attachment-menu">
+              {attachmentOptions.map(({ label, icon: Icon, color, onClick }) => (
+                <button key={label} type="button" onClick={() => {
+                  attachTrigger.current?.focus(); setMiniPanel(null); setAttachMenuOpen(false); onClick();
+                }}><Icon size={19} className={color} /><span>{label}</span></button>
+              ))}
+            </div>}
           </div>
 
-          <input
-            value={text}
+          <textarea ref={composer} rows={1} value={text} aria-label="Message"
             onChange={(event) => onTextChange(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
-                onSend();
+                if (!uploading) onSend();
               }
-            }}
-            className="min-h-11 min-w-0 flex-1 rounded-2xl border border-zinc-200 bg-zinc-50 px-3 py-2.5 text-sm outline-none transition focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10 dark:border-zinc-800 dark:bg-zinc-900 sm:min-h-12 sm:px-4 sm:py-3"
-            placeholder="Type a message"
-          />
+            }} className="composer-input" placeholder="Type a message" />
 
           {text.trim() ? (
             <button
-              onClick={onSend}
+              type="button"
+              onClick={() => { onSend(); composer.current?.focus(); }}
               disabled={uploading}
-              className="rounded-full bg-emerald-500 p-2.5 text-white shadow-lg shadow-emerald-500/25 transition hover:bg-emerald-600 sm:p-3"
-              title="Send"
+              className="btn-primary composer-send"
+              title="Send" aria-label="Send"
             >
               <Send size={20} />
             </button>
@@ -1217,11 +1009,9 @@ export function ChatWindow({
             <button
               onClick={() => voice.recording ? voice.stop() : void voice.start()}
               disabled={uploading || voice.starting || !!voice.preview}
-              className={`rounded-full p-2.5 text-white shadow-lg transition sm:p-3 ${
-                voice.recording
-                  ? "bg-red-500 shadow-red-500/25 hover:bg-red-600"
-                  : "bg-emerald-500 shadow-emerald-500/25 hover:bg-emerald-600"
-              } disabled:cursor-not-allowed disabled:opacity-60`}
+              type="button"
+              className="btn-primary composer-send" data-recording={voice.recording}
+              aria-label={voice.recording ? "Stop recording and preview" : "Record voice message"}
               title={voice.recording ? "Stop recording and preview" : "Record voice message"}
             >
               <Mic size={20} />

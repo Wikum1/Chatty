@@ -1,0 +1,4 @@
+Mode: Built-in ImageGen
+Asset: frontend/public/chatty-ribbon.webp
+
+Use case: stylized-concept. Asset type: background illustration for the visual panel in Chatty, a premium communication app sign-in screen. Create a polished 3D studio render. A large single twisted ribbon of luminous frosted periwinkle glass curls around a smooth pearl-silver sphere near the middle-right, with a smaller floating soft mint glass sphere lower right and very subtle caustic light. Rich near-black midnight indigo environment and soft lavender reflections, lifted contrast; deep navy negative space in the upper-left and lower-left for overlay copy. Editorial product photography, generous negative space, clean sculptural composition, no people, no texture noise, no illustrations of screens. No text, logos, UI symbols, borders, or watermarks. The sculpture should occupy about the central 65% of a square crop.

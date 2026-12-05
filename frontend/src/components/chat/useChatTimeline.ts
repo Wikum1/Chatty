@@ -18,6 +18,7 @@ type History = {
   loadingOlder: boolean;
   again: boolean;
   floor: number;
+  error?: string;
 };
 type Report = { delivered: Set<number>; seen: Set<number> };
 
@@ -36,7 +37,12 @@ export function useChatTimeline({
 }) {
   const current = useRef<History | null>(null);
   const reporter = useRef<((chatId: number, ids: number[], seen: boolean) => void) | null>(null);
-  const [view, setView] = useState<{ chatId: number; userId: number; messages: Message[]; hasOlder: boolean; loadingOlder: boolean } | null>(null);
+  const [view, setView] = useState<{
+    chatId: number; userId: number; messages: Message[]; hasOlder: boolean;
+    loadingOlder: boolean; ready: boolean; error: string;
+  } | null>(null);
+  const retry = useRef<(() => void) | null>(null);
+  const retryHistory = useCallback(() => retry.current?.(), []);
 
   const refreshView = useCallback((history: History) => {
     if (current.current !== history || history.controller.signal.aborted) return;
@@ -45,7 +51,9 @@ export function useChatTimeline({
       userId: history.userId,
       messages: [...history.items.values()].filter((message) => message.id >= history.floor).sort((a, b) => a.id - b.id),
       hasOlder: typeof history.before === "number",
-      loadingOlder: history.loadingOlder
+      loadingOlder: history.loadingOlder,
+      ready: !!history.cursor,
+      error: history.error ?? ""
     });
   }, []);
 
@@ -234,6 +242,10 @@ export function useChatTimeline({
         return;
       }
       history.loading = true;
+      if (history.error) {
+        history.error = undefined;
+        refreshView(history);
+      }
       try {
         const signal = () => AbortSignal.any([history.controller.signal, AbortSignal.timeout(12000)]);
         if (!history.cursor) {
@@ -266,7 +278,10 @@ export function useChatTimeline({
           history.cursor = undefined;
           history.before = undefined;
           history.again = true;
-        } else if (!history.cursor) onError(error instanceof Error ? error.message : "Could not load messages");
+        } else if (!history.cursor) {
+          history.error = error instanceof Error ? error.message : "Could not load messages";
+          refreshView(history);
+        }
       } finally {
         history.loading = false;
         if (history.again && active()) {
@@ -283,6 +298,7 @@ export function useChatTimeline({
     function becomeVisible() {
       if (document.visibilityState === "visible") void refresh();
     }
+    retry.current = () => void refresh();
     socket?.on("connect", reconnect);
     window.addEventListener("online", reconnect);
     document.addEventListener("visibilitychange", becomeVisible);
@@ -290,6 +306,7 @@ export function useChatTimeline({
     reconnect();
     return () => {
       history.controller.abort();
+      retry.current = null;
       if (current.current === history) current.current = null;
       socket?.off("connect", reconnect);
       if (socket?.connected) socket.emit("leave_chat", history.chatId);
@@ -301,5 +318,6 @@ export function useChatTimeline({
 
   const selected = view?.chatId === chatId && view?.userId === userId ? view : null;
   return { messages: selected?.messages ?? emptyMessages, hasOlder: Boolean(selected?.hasOlder),
-    loadingOlder: Boolean(selected?.loadingOlder), applyMessages, loadOlder, reportVisible, getLatestMessage };
+    loadingOlder: Boolean(selected?.loadingOlder), loadingHistory: !!chatId && !selected?.ready && !selected?.error,
+    historyError: selected?.error ?? "", retryHistory, applyMessages, loadOlder, reportVisible, getLatestMessage };
 }

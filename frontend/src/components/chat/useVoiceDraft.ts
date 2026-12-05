@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 const mimeTypes = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/ogg", "audio/mp4"];
-type Preview = { chatId: number; file: File; url: string };
+type Preview = { chatId: number; file: File; url: string; seconds: number };
 
 export function useVoiceDraft(chatId: number | undefined, onError: (text: string) => void) {
   const [recording, setRecording] = useState(false);
@@ -60,6 +60,7 @@ export function useVoiceDraft(chatId: number | undefined, onError: (text: string
       const mimeType = mimeTypes.find((mime) => MediaRecorder.isTypeSupported(mime));
       const capture = new MediaRecorder(input, mimeType ? { mimeType } : undefined);
       recorder.current = capture;
+      const startedAt = performance.now();
       const chunks: Blob[] = [];
       let bytes = 0;
       capture.ondataavailable = (event) => {
@@ -93,7 +94,8 @@ export function useVoiceDraft(chatId: number | undefined, onError: (text: string
         }
         const extension = type.includes("mp4") ? "m4a" : type.includes("ogg") ? "ogg" : "webm";
         const file = new File([audio], `voice-message-${Date.now()}.${extension}`, { type });
-        setDraft({ chatId, file, url: URL.createObjectURL(file) });
+        setDraft({ chatId, file, url: URL.createObjectURL(file),
+          seconds: Math.max(1, Math.round((performance.now() - startedAt) / 1000)) });
       };
       capture.start(500);
       setSeconds(0);

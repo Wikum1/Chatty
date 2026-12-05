@@ -1,6 +1,7 @@
 import { format } from "date-fns";
 import { useMemo, useState } from "react";
 import { useAuth } from "@/contexts/AuthContext";
+import { Dialog } from "@/components/common/Dialog";
 import {
   BarChart3,
   CalendarDays,
@@ -8,6 +9,7 @@ import {
   CheckCheck,
   Edit3,
   FileText,
+  MoreHorizontal,
   SmilePlus,
   Trash2,
   UserRound
@@ -84,10 +86,6 @@ function formatBytes(size?: number) {
   return `${(size / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function cardClass(isMine: boolean) {
-  return `mb-1 rounded-2xl p-3 ${isMine ? "bg-white/15" : "bg-zinc-100 dark:bg-zinc-800"}`;
-}
-
 function receiptStatus(message: Message, members: ChatMember[]) {
   const receipts = new Map(message.receipts?.filter(({ userId }) => userId !== message.senderId)
     .map((receipt) => [receipt.userId, receipt]));
@@ -104,6 +102,7 @@ export function MessageBubble({
   message,
   isMine,
   currentUserId,
+  group,
   members,
   onEdit,
   onDelete,
@@ -112,6 +111,7 @@ export function MessageBubble({
   message: Message;
   isMine: boolean;
   currentUserId: number;
+  group: boolean;
   members: ChatMember[];
   onEdit: (messageId: number, content: string) => void;
   onDelete: (messageId: number) => void;
@@ -121,6 +121,7 @@ export function MessageBubble({
   const status = isMine ? receiptStatus(message, members) : undefined;
   const { mediaReady } = useAuth();
   const [failedAttachment, setFailedAttachment] = useState<string | null>(null);
+  const [action, setAction] = useState<"actions" | "edit" | "delete" | "react" | null>(null);
   const attachmentKind = structured?.kind === "video" || structured?.kind === "document" ? structured : null;
   const attachmentUrl = message.attachment || message.attachmentUrl ? `/api/media/messages/${message.id}` : null;
   const attachmentName = message.attachment?.fileName || attachmentKind?.fileName || "Document";
@@ -154,43 +155,20 @@ export function MessageBubble({
     };
   }, [message.reactions, currentUserId, optionCount]);
 
-  function editMessage() {
-    if (structured) return;
-
-    const nextContent = window.prompt("Edit message", message.content);
-    if (nextContent && nextContent.trim()) onEdit(message.id, nextContent);
-  }
-
-  function deleteMessage() {
-    const confirmed = window.confirm("Delete this message for everyone?");
-    if (confirmed) onDelete(message.id);
-  }
-
-  function react() {
-    const emoji = window.prompt("Add reaction emoji", "💚");
-    if (emoji && emoji.trim()) onReact(message.id, emoji.trim());
-  }
-
   function pollCount(index: number) {
     return pollCounts[`poll:${index}`] || 0;
   }
 
   return (
-    <div className={`group flex ${isMine ? "justify-end" : "justify-start"}`}>
-      <div className="flex max-w-[88%] items-end gap-1.5 sm:max-w-[78%] sm:gap-2">
-        {!isMine && !message.deletedForEveryone && (
-          <button onClick={react} className="mb-2 rounded-full bg-white p-1.5 text-zinc-400 opacity-0 shadow transition hover:text-emerald-500 group-hover:opacity-100 dark:bg-zinc-900">
-            <SmilePlus size={15} />
-          </button>
-        )}
-
-        <div
-          className={`rounded-3xl px-4 py-2 shadow-sm ${
-            isMine
-              ? "rounded-br-md bg-emerald-500 text-white shadow-emerald-500/20"
-              : "rounded-bl-md border border-zinc-200 bg-white text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-50"
-          }`}
-        >
+    <div className="message-row" data-mine={isMine}>
+      <div className="message-unit">
+        {!message.deletedForEveryone && <button type="button" className="icon-button message-actions"
+          onClick={() => setAction(isMine ? "actions" : "react")} aria-label={isMine ? "Message actions" : "React to message"}
+          title={isMine ? "Message actions" : "React to message"}>
+          {isMine ? <MoreHorizontal size={18} /> : <SmilePlus size={17} />}
+        </button>}
+        <div className="message-card">
+          {!isMine && group && <p className="message-sender">{message.sender.name}</p>}
           {message.deletedForEveryone ? (
             <p className="text-sm italic opacity-70">This message was deleted</p>
           ) : (
@@ -200,17 +178,17 @@ export function MessageBubble({
               )}
 
               {message.type === "IMAGE" && visibleAttachment && (
-                <img src={visibleAttachment} alt="Chat image" className="mb-2 max-h-72 rounded-2xl object-cover"
+                <img src={visibleAttachment} alt={message.attachment?.fileName || "Shared photo"} className="message-media"
                   onError={() => setFailedAttachment(visibleAttachment)} />
               )}
 
               {message.type === "AUDIO" && visibleAttachment && (
-                <audio src={visibleAttachment} controls preload="metadata" className="mb-2 max-w-full"
+                <audio src={visibleAttachment} controls preload="metadata" className="message-media" aria-label={message.attachment?.fileName || "Shared audio"}
                   onError={() => setFailedAttachment(visibleAttachment)} />
               )}
 
               {message.type === "FILE" && visibleAttachment && video && (
-                <video src={visibleAttachment} controls preload="metadata" className="mb-2 max-h-80 max-w-full rounded-2xl"
+                <video src={visibleAttachment} controls preload="metadata" playsInline className="message-media" aria-label={attachmentName}
                   onError={() => setFailedAttachment(visibleAttachment)} />
               )}
 
@@ -219,9 +197,7 @@ export function MessageBubble({
                   href={visibleAttachment}
                   download={attachmentName}
                   rel="noreferrer"
-                  className={`mb-2 flex items-center gap-3 rounded-2xl p-3 text-sm font-bold ${
-                    isMine ? "bg-white/15 text-white" : "bg-zinc-100 text-zinc-900 dark:bg-zinc-800 dark:text-zinc-50"
-                  }`}
+                  className="rich-card document-card"
                 >
                   <FileText size={24} />
                   <span className="min-w-0">
@@ -232,7 +208,7 @@ export function MessageBubble({
               )}
 
               {structured?.kind === "contact" && (
-                <div className={cardClass(isMine)}>
+                <div className="rich-card">
                   <div className="mb-2 flex items-center gap-2 font-black">
                     <UserRound size={18} /> Contact
                   </div>
@@ -243,7 +219,7 @@ export function MessageBubble({
               )}
 
               {structured?.kind === "poll" && (
-                <div className={cardClass(isMine)}>
+                <div className="rich-card">
                   <div className="mb-2 flex items-center gap-2 font-black">
                     <BarChart3 size={18} /> Poll
                   </div>
@@ -259,15 +235,8 @@ export function MessageBubble({
                           key={`${option}-${index}`}
                           type="button"
                           onClick={() => onReact(message.id, voteKey)}
-                          className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-left text-sm transition ${
-                            selected
-                              ? isMine
-                                ? "border-white bg-white/20"
-                                : "border-emerald-500 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-300"
-                              : isMine
-                                ? "border-white/25 hover:bg-white/10"
-                                : "border-zinc-200 hover:border-emerald-400 dark:border-zinc-700"
-                          }`}
+                          className="poll-option"
+                          aria-pressed={selected}
                         >
                           <span>{option}</span>
                           <span className="text-xs font-black opacity-80">
@@ -283,7 +252,7 @@ export function MessageBubble({
               )}
 
               {structured?.kind === "event" && (
-                <div className={cardClass(isMine)}>
+                <div className="rich-card">
                   <div className="mb-2 flex items-center gap-2 font-black">
                     <CalendarDays size={18} /> Event
                   </div>
@@ -298,11 +267,11 @@ export function MessageBubble({
               )}
 
               {structured?.kind === "sticker" && (
-                <p className="px-1 py-2 text-6xl leading-none">{structured.sticker}</p>
+                <p className="sticker-message">{structured.sticker}</p>
               )}
 
-              {!structured && (
-                <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">{message.content}</p>
+              {!structured && (!attachmentUrl || message.content !== attachmentName) && (
+                <p className="message-text">{message.content}</p>
               )}
             </>
           )}
@@ -310,40 +279,62 @@ export function MessageBubble({
           {Object.keys(groupedReactions).length > 0 && (
             <div className="mt-2 flex flex-wrap gap-1">
               {Object.entries(groupedReactions).map(([emoji, count]) => (
-                <span key={emoji} className={`rounded-full px-2 py-0.5 text-[11px] font-black ${isMine ? "bg-white/20 text-white" : "bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"}`}>
+                <span key={emoji} className="reaction-chip">
                   {emoji} {count > 1 ? count : ""}
                 </span>
               ))}
             </div>
           )}
 
-          <div className={`mt-1 flex items-center justify-end gap-1 text-[10px] ${isMine ? "text-white/75" : "text-zinc-400"}`}>
-            <span>{format(new Date(message.createdAt), "h:mm a")}</span>
+          <div className="message-meta">
+            <time dateTime={message.createdAt}>{format(new Date(message.createdAt), "h:mm a")}</time>
             {message.isEdited && <span>edited</span>}
             {status && !message.deletedForEveryone && (
-              <span title={status} aria-label={status} className={status === "Seen" ? "text-sky-200" : ""}>
+              <span title={status} role="img" aria-label={status} className={status === "Seen" ? "receipt-seen" : ""}>
                 {status === "Sent" ? <Check size={13} /> : <CheckCheck size={13} />}
               </span>
             )}
           </div>
         </div>
 
-        {isMine && !message.deletedForEveryone && (
-          <div className="mb-1 flex gap-1 opacity-0 transition group-hover:opacity-100">
-            {!structured && (
-              <button onClick={editMessage} className="rounded-full bg-white p-1.5 text-zinc-400 shadow transition hover:text-emerald-500 dark:bg-zinc-900" title="Edit">
-                <Edit3 size={15} />
-              </button>
-            )}
-            <button onClick={deleteMessage} className="rounded-full bg-white p-1.5 text-zinc-400 shadow transition hover:text-red-500 dark:bg-zinc-900" title="Delete">
-              <Trash2 size={15} />
-            </button>
-            <button onClick={react} className="rounded-full bg-white p-1.5 text-zinc-400 shadow transition hover:text-emerald-500 dark:bg-zinc-900" title="React">
-              <SmilePlus size={15} />
-            </button>
-          </div>
-        )}
       </div>
+      {action && !message.deletedForEveryone && <Dialog title={{
+        actions: "Message actions", edit: "Edit message", delete: "Delete message?", react: "React to message"
+      }[action]} onClose={() => setAction(null)}>
+        {action === "actions" && <div className="message-action-list">
+          <button type="button" className="btn-secondary" onClick={() => setAction("react")}><SmilePlus size={17} /> Add reaction</button>
+          {!structured && <button type="button" className="btn-secondary" onClick={() => setAction("edit")}><Edit3 size={17} /> Edit</button>}
+          <button type="button" className="btn-secondary danger-text" onClick={() => setAction("delete")}><Trash2 size={17} /> Delete for everyone</button>
+        </div>}
+        {action === "edit" && <form className="dialog-fields" onSubmit={(event) => {
+          event.preventDefault();
+          const value = String(new FormData(event.currentTarget).get("message") ?? "");
+          if (value.trim()) { onEdit(message.id, value); setAction(null); }
+        }}>
+          <label className="field-label">Message<textarea key={message.id} name="message" className="form-input" rows={4}
+            defaultValue={message.content} required /></label>
+          <button type="submit" className="btn-primary">Save changes</button>
+        </form>}
+        {action === "delete" && <>
+          <p className="muted">This will delete the message for everyone in the conversation.</p>
+          <div className="dialog-actions">
+            <button type="button" className="btn-secondary" onClick={() => setAction(null)}>Cancel</button>
+            <button type="button" className="btn-secondary danger-text" onClick={() => { onDelete(message.id); setAction(null); }}>Delete message</button>
+          </div>
+        </>}
+        {action === "react" && <form className="dialog-fields" onSubmit={(event) => {
+          event.preventDefault();
+          const value = String(new FormData(event.currentTarget).get("emoji") ?? "").trim();
+          if (value) { onReact(message.id, value); setAction(null); }
+        }}>
+          <div className="reaction-options">
+            {["👍", "❤️", "😂", "😮", "😢", "🎉"].map((emoji) => <button type="button" key={emoji} className="btn-secondary"
+              onClick={() => { onReact(message.id, emoji); setAction(null); }}>{emoji}</button>)}
+          </div>
+          <label className="field-label">Custom emoji<input className="form-input" name="emoji" required /></label>
+          <button type="submit" className="btn-primary">Add reaction</button>
+        </form>}
+      </Dialog>}
     </div>
   );
 }

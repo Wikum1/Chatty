@@ -1,4 +1,22 @@
-import type { Chat, User } from "./types";
+import type { Chat, Message, User } from "./types";
+
+export function messagePreview(message?: Message | null) {
+  if (!message) return "";
+  if (message.deletedForEveryone) return "Message deleted";
+  if (message.type === "IMAGE") return "Photo";
+  if (message.type === "AUDIO") return message.attachment?.fileName.includes("voice-") ? "Voice message" : "Audio";
+  if (message.type === "FILE") return message.attachment?.fileName || message.content || "Attachment";
+  if (message.content.startsWith("{")) {
+    try {
+      const data = JSON.parse(message.content);
+      if (data?.kind === "poll") return "Poll · " + data.question;
+      if (data?.kind === "event") return "Event · " + data.title;
+      if (data?.kind === "contact") return "Contact · " + data.name;
+      if (data?.kind === "sticker") return "Sticker · " + data.sticker;
+    } catch {}
+  }
+  return message.content;
+}
 
 export function getChatDisplay(chat: Chat, currentUserId: number) {
   if (chat.type === "GROUP") {
