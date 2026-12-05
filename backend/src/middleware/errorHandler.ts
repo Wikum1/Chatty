@@ -1,6 +1,8 @@
 import type { NextFunction, Request, Response } from "express";
+import { asApiError } from "../utils/api-error.js";
 
-export function errorHandler(error: unknown, _req: Request, res: Response, _next: NextFunction) {
-  console.error(error);
-  return res.status(500).json({ message: "Something went wrong" });
+export function errorHandler(error: unknown, _req: Request, res: Response, next: NextFunction) {
+  if (res.headersSent) return next(error);
+  const failure = asApiError(error);
+  return res.status(failure.status).json({ code: failure.code, message: failure.message });
 }

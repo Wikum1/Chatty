@@ -1,18 +1,15 @@
 import type { NextFunction, Request, Response } from "express";
-import { verifyToken } from "../utils/jwt.js";
+import { assertSessionActive, verifyToken } from "../utils/jwt.js";
+import { ApiError } from "../utils/api-error.js";
 
-export function requireAuth(req: Request, res: Response, next: NextFunction) {
-  const header = req.headers.authorization;
-
-  if (!header?.startsWith("Bearer ")) {
-    return res.status(401).json({ message: "Authorization token missing" });
-  }
-
+export async function requireAuth(req: Request, _res: Response, next: NextFunction) {
+  const token = /^Bearer ([^\s]+)$/i.exec(req.headers.authorization ?? "")?.[1];
+  if (!token || token.length > 4096) throw new ApiError(401, "INVALID_SESSION", "Invalid or expired session");
   try {
-    const token = header.replace("Bearer ", "");
     req.user = verifyToken(token);
-    return next();
   } catch {
-    return res.status(401).json({ message: "Invalid or expired token" });
+    throw new ApiError(401, "INVALID_SESSION", "Invalid or expired session");
   }
+  await assertSessionActive(req.user);
+  return next();
 }

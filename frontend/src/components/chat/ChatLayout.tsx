@@ -233,7 +233,12 @@ export function ChatLayout() {
 
     socket.emit("join_chat", selectedChatId);
     socket.emit("mark_seen", { chatId: selectedChatId });
-    loadMessages(selectedChatId);
+    void loadMessages(selectedChatId).catch((error: unknown) => {
+      if (viewedChatRef.current === selectedChatId) {
+        setError(error instanceof Error ? error.message : "Could not load messages");
+      }
+    });
+    return () => { socket.emit("leave_chat", selectedChatId); };
   }, [socket, selectedChatId, loadMessages]);
 
   useEffect(() => {
@@ -253,6 +258,20 @@ export function ChatLayout() {
     }
 
     function updateChat() {
+      scheduleLoadChats();
+    }
+
+    function handleChatRemoved({ chatId }: { chatId: number }) {
+      setChats((current) => current.filter((chat) => chat.id !== chatId));
+      if (viewedChatRef.current === chatId) {
+        viewedChatRef.current = undefined;
+        messagesRequestRef.current++;
+        if (messagesReloadTimeoutRef.current) clearTimeout(messagesReloadTimeoutRef.current);
+        messagesReloadTimeoutRef.current = null;
+        setSelectedChat(null);
+        setMessages([]);
+        setTypingText("");
+      }
       scheduleLoadChats();
     }
 
@@ -280,7 +299,9 @@ export function ChatLayout() {
     socket.on("receive_message", receiveMessage);
     socket.on("message_edited", replaceMessage);
     socket.on("message_deleted", replaceMessage);
+    socket.on("message_reacted", replaceMessage);
     socket.on("chat_updated", updateChat);
+    socket.on("chat_removed", handleChatRemoved);
     socket.on("typing", handleTyping);
     socket.on("stop_typing", handleStopTyping);
     socket.on("message_seen", handleSeen);
@@ -291,7 +312,9 @@ export function ChatLayout() {
       socket.off("receive_message", receiveMessage);
       socket.off("message_edited", replaceMessage);
       socket.off("message_deleted", replaceMessage);
+      socket.off("message_reacted", replaceMessage);
       socket.off("chat_updated", updateChat);
+      socket.off("chat_removed", handleChatRemoved);
       socket.off("typing", handleTyping);
       socket.off("stop_typing", handleStopTyping);
       socket.off("message_seen", handleSeen);

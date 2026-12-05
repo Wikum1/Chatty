@@ -1,6 +1,10 @@
 import type { Request, Response } from "express";
 import { z } from "zod";
 import { prisma } from "../prisma.js";
+import { lockUserPair } from "../services/chat-access.js";
+import { ApiError } from "../utils/api-error.js";
+import { pathId, webUrl } from "../utils/request-input.js";
+import { publishChat } from "../socket/realtime.js";
 
 const publicUserSelect = {
   id: true,
@@ -14,7 +18,7 @@ const publicUserSelect = {
 };
 
 export async function searchUsers(req: Request, res: Response) {
-  const q = String(req.query.q || "").trim();
+  const q = z.string().trim().max(191).optional().parse(req.query.q);
 
   if (!q) {
     return res.json({ users: [] });
@@ -38,9 +42,9 @@ export async function searchUsers(req: Request, res: Response) {
 
 export async function updateProfile(req: Request, res: Response) {
   const schema = z.object({
-    name: z.string().min(2).optional(),
+    name: z.string().trim().min(2).max(191).optional(),
     about: z.string().max(160).optional(),
-    avatarUrl: z.string().url().optional().or(z.literal(""))
+    avatarUrl: webUrl.optional().or(z.literal(""))
   });
 
   const data = schema.parse(req.body);
@@ -55,26 +59,39 @@ export async function updateProfile(req: Request, res: Response) {
 }
 
 export async function blockUser(req: Request, res: Response) {
-  const blockedId = Number(req.params.userId);
-
-  if (blockedId === req.user!.userId) {
-    return res.status(400).json({ message: "You cannot block yourself" });
-  }
-
-  await prisma.block.upsert({
-    where: { blockerId_blockedId: { blockerId: req.user!.userId, blockedId } },
-    update: {},
-    create: { blockerId: req.user!.userId, blockedId }
+  const blockedId = pathId.parse(req.params.userId);
+  const blockerId = req.user!.userId;
+  if (blockedId === blockerId) throw new ApiError(400, "INVALID_INPUT", "You cannot block yourself");
+  const chats = await prisma.$transaction(async (tx) => {
+    await lockUserPair(tx, blockerId, blockedId);
+    await tx.block.upsert({
+      where: { blockerId_blockedId: { blockerId, blockedId } },
+      update: {},
+      create: { blockerId, blockedId }
+    });
+    return tx.chat.findMany({
+      where: { type: "DIRECT", AND: [
+        { members: { some: { userId: blockerId } } }, { members: { some: { userId: blockedId } } }
+      ] },
+      select: { id: true }
+    });
   });
+  await Promise.all(chats.map(({ id: chatId }) => publishChat(chatId, [
+    { event: "call_ended", payload: { chatId } },
+    { event: "stop_typing", payload: { chatId, userId: blockerId } },
+    { event: "stop_typing", payload: { chatId, userId: blockedId } }
+  ])));
 
   return res.json({ message: "User blocked" });
 }
 
 export async function unblockUser(req: Request, res: Response) {
-  const blockedId = Number(req.params.userId);
-
-  await prisma.block.deleteMany({
-    where: { blockerId: req.user!.userId, blockedId }
+  const blockedId = pathId.parse(req.params.userId);
+  const blockerId = req.user!.userId;
+  if (blockedId === blockerId) throw new ApiError(400, "INVALID_INPUT", "You cannot unblock yourself");
+  await prisma.$transaction(async (tx) => {
+    await lockUserPair(tx, blockerId, blockedId);
+    await tx.block.deleteMany({ where: { blockerId, blockedId } });
   });
 
   return res.json({ message: "User unblocked" });

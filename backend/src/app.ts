@@ -8,13 +8,20 @@ import { messageRouter } from "./routes/message.routes.js";
 import { mediaRouter } from "./routes/media.routes.js";
 import { uploadRouter } from "./routes/upload.routes.js";
 import { userRouter } from "./routes/user.routes.js";
+import { ApiError } from "./utils/api-error.js";
+import { rateLimit } from "./utils/rate-limit.js";
 
 export const app = express();
 
+if (process.env.TRUSTED_PROXY) app.set("trust proxy", process.env.TRUSTED_PROXY);
 app.use(cors({ origin: config.clientUrl, credentials: true }));
+app.use("/api", rateLimit(1200, 60000), (_req, res, next) => {
+  res.set("Cache-Control", "private, no-store");
+  next();
+});
 app.use("/api/media", mediaRouter);
 app.use("/api/uploads", uploadRouter);
-app.use(express.json({ limit: "70mb" }));
+app.use("/api", express.json({ limit: "128kb", inflate: false }));
 
 app.get("/health", (_req, res) => {
   res.json({ status: "ok", app: "Chatty API" });
@@ -25,4 +32,5 @@ app.use("/api/users", userRouter);
 app.use("/api/chats", chatRouter);
 app.use("/api/messages", messageRouter);
 
+app.use("/api", (_req, _res, next) => next(new ApiError(404, "NOT_FOUND", "Route not found")));
 app.use(errorHandler);

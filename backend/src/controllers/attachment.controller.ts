@@ -3,6 +3,7 @@ import type { NextFunction, Request, Response } from "express";
 import { prisma } from "../prisma.js";
 import { legacyStoredPath, maxAttachmentBytes, resolveStoredFile } from "../services/attachment-storage.js";
 import { getAttachmentFormat } from "../services/attachment-format.js";
+import { ApiError } from "../utils/api-error.js";
 
 const attachmentFields = {
   storedPath: true,
@@ -10,6 +11,10 @@ const attachmentFields = {
   mimeType: true,
   size: true
 } as const;
+
+function unavailable() {
+  return new ApiError(404, "ATTACHMENT_NOT_FOUND", "Attachment not found");
+}
 
 async function getLegacyAttachment(value: string, senderId: number, messageId: number) {
   const storedPath = legacyStoredPath(value);
@@ -35,7 +40,7 @@ export async function downloadAttachment(req: Request, res: Response, next: Next
   const messageId = Number(requestedId);
   if (typeof requestedId !== "string" || !/^\d+$/.test(requestedId) || !Number.isSafeInteger(messageId) ||
     messageId < 1 || messageId > 2147483647) {
-    return res.sendStatus(404);
+    throw unavailable();
   }
 
   const message = await prisma.message.findFirst({
@@ -47,20 +52,20 @@ export async function downloadAttachment(req: Request, res: Response, next: Next
     },
     select: { senderId: true, attachmentUrl: true, attachment: { select: attachmentFields } }
   });
-  if (!message) return res.sendStatus(404);
+  if (!message) throw unavailable();
 
   const attachment = message.attachment ?? (message.attachmentUrl
     ? await getLegacyAttachment(message.attachmentUrl, message.senderId, messageId)
     : null);
-  if (!attachment) return res.sendStatus(404);
+  if (!attachment) throw unavailable();
 
   const file = await resolveStoredFile(attachment.storedPath);
-  if (!file || file.size !== attachment.size || file.size > maxAttachmentBytes) return res.sendStatus(404);
+  if (!file || file.size !== attachment.size || file.size > maxAttachmentBytes) throw unavailable();
 
   let mimeType = attachment.mimeType;
   if (!attachment.storedPath.startsWith("validated/")) {
     const format = getAttachmentFormat(await readFile(file.filename), mimeType, attachment.fileName);
-    if (!format) return res.sendStatus(404);
+    if (!format) throw unavailable();
     mimeType = format.mimeType;
   }
 
@@ -76,9 +81,13 @@ export async function downloadAttachment(req: Request, res: Response, next: Next
     acceptRanges: true
   }, (error?: Error & { status?: number; code?: string }) => {
     if (!error || error.code === "ECONNABORTED" || res.destroyed) return;
-    if (!res.headersSent && (error.status === 416 || error.status === 404)) {
+    if (!res.headersSent && error.status === 416) {
       res.removeHeader("Content-Disposition");
       return res.status(error.status).end();
+    }
+    if (!res.headersSent && error.status === 404) {
+      res.removeHeader("Content-Disposition");
+      return next(unavailable());
     }
     next(error);
   });

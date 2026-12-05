@@ -1,8 +1,15 @@
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000/api";
+export const sessionEndedEvent = "chatty:session-ended";
 
 export function getToken() {
   if (typeof window === "undefined") return null;
   return localStorage.getItem("chatty_token");
+}
+
+function notifyInvalidSession(token: string | null) {
+  if (token && typeof window !== "undefined" && getToken() === token) {
+    window.dispatchEvent(new Event(sessionEndedEvent));
+  }
 }
 
 export async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -20,6 +27,7 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
   const data = await response.json().catch(() => ({}));
 
   if (!response.ok) {
+    if (response.status === 401 && data.code === "INVALID_SESSION") notifyInvalidSession(token);
     throw new Error(data.message || "Request failed");
   }
 
@@ -53,6 +61,7 @@ export async function updateMediaSession(token: string, method: "POST" | "DELETE
     cache: "no-store",
     signal
   });
+  if (response.status === 401 && method === "POST" && !signal?.aborted) notifyInvalidSession(token);
   if (!response.ok && !(method === "DELETE" && response.status === 401)) {
     throw new Error("Could not update the media session");
   }

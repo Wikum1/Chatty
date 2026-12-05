@@ -1,9 +1,11 @@
 import { Router } from "express";
-import { login, me, register } from "../controllers/auth.controller.js";
+import { login, logout, me, register } from "../controllers/auth.controller.js";
 import { requireAuth } from "../middleware/auth.js";
+import { rateLimit } from "../utils/rate-limit.js";
 
 export const authRouter = Router();
 
-authRouter.post("/register", register);
-authRouter.post("/login", login);
+authRouter.post("/register", rateLimit(10, 15 * 60 * 1000), register);
+authRouter.post("/login", rateLimit(40, 15 * 60 * 1000), login);
+authRouter.post("/logout", requireAuth, logout);
 authRouter.get("/me", requireAuth, me);

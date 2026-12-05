@@ -169,3 +169,10 @@ model Attachment {
   @@index([uploaderId])
   @@index([expiresAt])
 }
+
+model RevokedSession {
+  tokenHash String   @id @db.Char(64)
+  expiresAt DateTime
+
+  @@index([expiresAt])
+}

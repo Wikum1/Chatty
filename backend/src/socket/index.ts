@@ -1,230 +1,183 @@
-import type { Server as HttpServer } from "http";
-import { MessageType } from "@prisma/client";
+import type { Server as HttpServer } from "node:http";
 import { Server } from "socket.io";
 import { z } from "zod";
 import { config } from "../config.js";
 import { prisma } from "../prisma.js";
+import { authorizeChatAction, ensureChatMember, withChatLock } from "../services/chat-access.js";
 import { createMessage, deleteMessageForEveryone, editMessage, markChatSeen } from "../services/message.service.js";
-import { verifyToken } from "../utils/jwt.js";
+import { ApiError, asApiError } from "../utils/api-error.js";
+import { assertSessionActive, verifyToken, type JwtPayload } from "../utils/jwt.js";
+import { editMessageInput, sendMessageInput } from "../utils/message-input.js";
+import { requestBudget } from "../utils/rate-limit.js";
+import { entityId } from "../utils/request-input.js";
+import { bindRealtime, chatRoom, emitToUser, publishChat, publishMessage, publishPresence, sessionRoom, userRoom } from "./realtime.js";
 
-const onlineUsers = new Map<number, Set<string>>();
-
-function addOnlineUser(userId: number, socketId: string) {
-  const sockets = onlineUsers.get(userId) || new Set<string>();
-  sockets.add(socketId);
-  onlineUsers.set(userId, sockets);
-}
-
-function removeOnlineUser(userId: number, socketId: string) {
-  const sockets = onlineUsers.get(userId);
-  if (!sockets) return false;
-
-  sockets.delete(socketId);
-  if (sockets.size === 0) {
-    onlineUsers.delete(userId);
-    return false;
-  }
-
-  return true;
-}
-
-async function emitToChatMembersExceptSender(
-  io: Server,
-  chatId: number,
-  senderId: number,
-  event: string,
-  payload: Record<string, unknown>
-) {
-  const senderIsMember = await prisma.chatMember.findUnique({
-    where: { chatId_userId: { chatId, userId: senderId } }
-  });
-
-  if (!senderIsMember) return false;
-
-  const members = await prisma.chatMember.findMany({ where: { chatId } });
-  members
-    .filter((member) => member.userId !== senderId)
-    .forEach((member) => {
-      io.to(`user:${member.userId}`).emit(event, payload);
-    });
-
-  return true;
-}
+const chatInput = z.object({ chatId: entityId });
+const messageInput = z.object({ messageId: entityId });
+const offerInput = chatInput.extend({
+  type: z.enum(["voice", "video"]),
+  offer: z.object({ type: z.literal("offer"), sdp: z.string().min(1).max(60000) })
+});
+const answerInput = chatInput.extend({
+  answer: z.object({ type: z.literal("answer"), sdp: z.string().min(1).max(60000) })
+});
+const candidateInput = chatInput.extend({
+  candidate: z.object({
+    candidate: z.string().max(4096),
+    sdpMid: z.string().max(100).nullish(),
+    sdpMLineIndex: z.number().int().min(0).max(65535).nullish(),
+    usernameFragment: z.string().max(256).nullish()
+  })
+});
 
 export function initSocket(server: HttpServer) {
+  const online = new Map<number, Set<string>>();
+  const presenceWrites = new Map<number, Promise<void>>();
+  const handshakeBudget = requestBudget(80, 60000);
+  const eventBudget = requestBudget(220, 10000);
+  const origin = new URL(config.clientUrl).origin;
   const io = new Server(server, {
-    cors: {
-      origin: config.clientUrl,
-      credentials: true
+    cors: { origin, credentials: true },
+    maxHttpBufferSize: 128 * 1024,
+    allowRequest(req, callback) {
+      const allowed = (!req.headers.origin || req.headers.origin === origin) &&
+        !handshakeBudget(req.socket.remoteAddress || "unknown").retryAfter;
+      callback(allowed ? null : "Connection rejected", allowed);
     }
   });
+  bindRealtime(io);
 
-  io.use((socket, next) => {
+  function refreshPresence(userId: number) {
+    const next = (presenceWrites.get(userId) ?? Promise.resolve()).then(async () => {
+      const isOnline = online.has(userId);
+      const lastSeen = isOnline ? undefined : new Date();
+      const changed = await prisma.user.updateMany({
+        where: { id: userId, isOnline: !isOnline },
+        data: { isOnline, lastSeen }
+      });
+      if (changed.count && isOnline === online.has(userId)) await publishPresence(userId, isOnline, lastSeen);
+    }).catch(() => console.error("Could not update presence")).finally(() => {
+      if (presenceWrites.get(userId) === next) presenceWrites.delete(userId);
+    });
+    presenceWrites.set(userId, next);
+  }
+
+  io.use(async (socket, next) => {
+    const token = socket.handshake.auth.token;
+    if (typeof token !== "string" || token.length > 4096) return next(new Error("Socket token missing"));
     try {
-      const token = socket.handshake.auth.token as string | undefined;
-      if (!token) return next(new Error("Socket token missing"));
-
-      const user = verifyToken(token);
-      socket.data.user = user;
+      const session = verifyToken(token);
+      await assertSessionActive(session);
+      socket.data.user = session;
       return next();
     } catch {
-      return next(new Error("Socket auth failed"));
+      return next(new Error("Invalid or expired session"));
     }
   });
 
-  io.on("connection", async (socket) => {
-    const userId = socket.data.user.userId as number;
-    addOnlineUser(userId, socket.id);
-    socket.join(`user:${userId}`);
+  io.on("connection", (socket) => {
+    const session: JwtPayload = socket.data.user;
+    const userId = session.userId;
+    const connections = online.get(userId) ?? new Set<string>();
+    connections.add(socket.id);
+    online.set(userId, connections);
+    void socket.join([userRoom(userId), sessionRoom(session.sessionHash)]);
 
-    await prisma.user.update({ where: { id: userId }, data: { isOnline: true } });
-    socket.broadcast.emit("user_online", { userId });
+    let expiryTimer: ReturnType<typeof setTimeout>;
+    function scheduleExpiry() {
+      const remaining = session.exp * 1000 - Date.now();
+      if (remaining <= 0) socket.disconnect(true);
+      else expiryTimer = setTimeout(scheduleExpiry, Math.min(remaining, 2147483647));
+    }
+    scheduleExpiry();
 
-    socket.on("join_chat", async (chatId: number) => {
-      const member = await prisma.chatMember.findUnique({
-        where: { chatId_userId: { chatId: Number(chatId), userId } }
+    function onEvent<T>(name: string, schema: z.ZodType<T>, handle: (input: T) => Promise<object | void>) {
+      socket.on(name, async (input: unknown, ack: unknown) => {
+        const reply = typeof ack === "function" ? ack : () => {};
+        try {
+          const limit = eventBudget(String(userId));
+          if (limit.retryAfter) throw new ApiError(429, "RATE_LIMITED", "Too many events. Please try again later");
+          await assertSessionActive(session);
+          const result = await handle(schema.parse(input));
+          reply({ ok: true, ...result });
+        } catch (error) {
+          const failure = asApiError(error);
+          reply({ ok: false, status: failure.status, code: failure.code, messageText: failure.message });
+          if (failure.status === 401) socket.disconnect(true);
+        }
       });
+    }
 
-      if (member) socket.join(`chat:${chatId}`);
+    onEvent("join_chat", entityId, async (chatId) => {
+      await withChatLock(chatId, async (tx) => {
+        await ensureChatMember(chatId, userId, tx);
+        await socket.join(chatRoom(chatId));
+      });
+    });
+    onEvent("leave_chat", entityId, async (chatId) => {
+      await socket.leave(chatRoom(chatId));
     });
 
-    socket.on("typing", (payload: { chatId: number }) => {
-      socket.to(`chat:${payload.chatId}`).emit("typing", { chatId: payload.chatId, userId });
+    for (const event of ["typing", "stop_typing"]) {
+      onEvent(event, chatInput, async ({ chatId }) => {
+        await publishChat(chatId, [{ event, payload: { chatId, userId } }],
+          { actorId: userId, excludeActor: true, subscribedOnly: true, strict: true });
+      });
+    }
+
+    onEvent("send_message", sendMessageInput, async (data) => {
+      const message = await createMessage({ ...data, senderId: userId });
+      await publishMessage(message, "receive_message", userId);
+      return { message };
     });
 
-    socket.on("stop_typing", (payload: { chatId: number }) => {
-      socket.to(`chat:${payload.chatId}`).emit("stop_typing", { chatId: payload.chatId, userId });
+    onEvent("mark_seen", chatInput, async ({ chatId }) => {
+      const seen = await markChatSeen(chatId, userId);
+      await publishChat(chatId, [{ event: "message_seen", payload: seen }], { actorId: userId });
+      return { seen };
     });
 
-    socket.on("send_message", async (payload, ack) => {
-      try {
-        const schema = z.object({
-          chatId: z.number(),
-          content: z.string().min(1),
-          type: z.nativeEnum(MessageType).optional(),
-          attachmentId: z.string().uuid().optional(),
-          replyToId: z.number().optional()
+    onEvent("edit_message", messageInput.extend(editMessageInput.shape), async ({ messageId, content }) => {
+      const message = await editMessage(messageId, userId, content);
+      await publishMessage(message, "message_edited", userId);
+      return { message };
+    });
+
+    onEvent("delete_message_everyone", messageInput, async ({ messageId }) => {
+      const message = await deleteMessageForEveryone(messageId, userId);
+      await publishMessage(message, "message_deleted");
+      return { message };
+    });
+
+    function onSignal<T extends { chatId: number }>(event: string, schema: z.ZodType<T>, notification = event) {
+      onEvent(event, schema, async (payload) => {
+        await withChatLock(payload.chatId, async (tx) => {
+          const peerId = await authorizeChatAction(tx, payload.chatId, userId, true);
+          emitToUser(peerId!, notification, { ...payload, fromUserId: userId });
         });
+      });
+    }
+    onSignal("call_offer", offerInput);
+    onSignal("call_answer", answerInput);
+    onSignal("call_ice_candidate", candidateInput);
+    onSignal("call_reject", chatInput, "call_rejected");
+    onSignal("call_end", chatInput, "call_ended");
 
-        const data = schema.parse(payload);
-        const message = await createMessage({ ...data, senderId: userId });
-
-        io.to(`chat:${data.chatId}`).emit("receive_message", message);
-
-        const members = await prisma.chatMember.findMany({ where: { chatId: data.chatId } });
-        members.forEach((member) => {
-          io.to(`user:${member.userId}`).emit("chat_updated", { chatId: data.chatId, message });
-        });
-
-        if (typeof ack === "function") ack({ ok: true, message });
-      } catch (error) {
-        if (typeof ack === "function") ack({ ok: false, messageText: "Message could not be sent" });
-      }
+    socket.on("disconnect", () => {
+      clearTimeout(expiryTimer);
+      connections.delete(socket.id);
+      if (connections.size) return;
+      online.delete(userId);
+      refreshPresence(userId);
     });
 
-    socket.on("mark_seen", async (payload: { chatId: number }) => {
-      try {
-        const seen = await markChatSeen(Number(payload.chatId), userId);
-        io.to(`chat:${payload.chatId}`).emit("message_seen", seen);
-      } catch {
-        // Ignore invalid seen events.
-      }
-    });
-
-    socket.on("edit_message", async (payload: { messageId: number; content: string }, ack) => {
-      try {
-        const message = await editMessage(Number(payload.messageId), userId, payload.content);
-        io.to(`chat:${message.chatId}`).emit("message_edited", message);
-        if (typeof ack === "function") ack({ ok: true, message });
-      } catch {
-        if (typeof ack === "function") ack({ ok: false, messageText: "Message could not be edited" });
-      }
-    });
-
-    socket.on("delete_message_everyone", async (payload: { messageId: number }, ack) => {
-      try {
-        const message = await deleteMessageForEveryone(Number(payload.messageId), userId);
-        io.to(`chat:${message.chatId}`).emit("message_deleted", message);
-        if (typeof ack === "function") ack({ ok: true, message });
-      } catch {
-        if (typeof ack === "function") ack({ ok: false, messageText: "Message could not be deleted" });
-      }
-    });
-
-    socket.on("call_offer", async (payload: { chatId: number; type: "voice" | "video"; offer: unknown }, ack) => {
-      try {
-        const chatId = Number(payload.chatId);
-        const sent = await emitToChatMembersExceptSender(io, chatId, userId, "call_offer", {
-          chatId,
-          fromUserId: userId,
-          type: payload.type,
-          offer: payload.offer
-        });
-
-        if (typeof ack === "function") ack({ ok: sent });
-      } catch {
-        if (typeof ack === "function") ack({ ok: false });
-      }
-    });
-
-    socket.on("call_answer", async (payload: { chatId: number; answer: unknown }, ack) => {
-      try {
-        const chatId = Number(payload.chatId);
-        const sent = await emitToChatMembersExceptSender(io, chatId, userId, "call_answer", {
-          chatId,
-          fromUserId: userId,
-          answer: payload.answer
-        });
-
-        if (typeof ack === "function") ack({ ok: sent });
-      } catch {
-        if (typeof ack === "function") ack({ ok: false });
-      }
-    });
-
-    socket.on("call_ice_candidate", async (payload: { chatId: number; candidate: unknown }) => {
-      try {
-        const chatId = Number(payload.chatId);
-        await emitToChatMembersExceptSender(io, chatId, userId, "call_ice_candidate", {
-          chatId,
-          fromUserId: userId,
-          candidate: payload.candidate
-        });
-      } catch {
-        // Ignore invalid ICE candidates.
-      }
-    });
-
-    socket.on("call_reject", async (payload: { chatId: number }) => {
-      try {
-        const chatId = Number(payload.chatId);
-        await emitToChatMembersExceptSender(io, chatId, userId, "call_rejected", { chatId, fromUserId: userId });
-      } catch {
-        // Ignore invalid call rejects.
-      }
-    });
-
-    socket.on("call_end", async (payload: { chatId: number }) => {
-      try {
-        const chatId = Number(payload.chatId);
-        await emitToChatMembersExceptSender(io, chatId, userId, "call_ended", { chatId, fromUserId: userId });
-      } catch {
-        // Ignore invalid call end events.
-      }
-    });
-
-    socket.on("disconnect", async () => {
-      const stillHasOpenSockets = removeOnlineUser(userId, socket.id);
-
-      if (!stillHasOpenSockets) {
-        await prisma.user.update({
-          where: { id: userId },
-          data: { isOnline: false, lastSeen: new Date() }
-        });
-        socket.broadcast.emit("user_offline", { userId, lastSeen: new Date() });
-      }
-    });
+    void assertSessionActive(session).then(() => {
+      if (socket.connected) refreshPresence(userId);
+    }).catch(() => socket.disconnect(true));
   });
-
-  return io;
+  return Object.assign(io, {
+    async drainPresence() {
+      await Promise.all(presenceWrites.values());
+    }
+  });
 }

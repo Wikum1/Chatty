@@ -48,13 +48,32 @@ type StructuredContent =
 
 function parseStructuredContent(content: string): StructuredContent | null {
   try {
-    const parsed = JSON.parse(content) as StructuredContent;
-    if (parsed && typeof parsed === "object" && "kind" in parsed) return parsed;
+    const parsed: unknown = JSON.parse(content);
+    if (!parsed || typeof parsed !== "object" || !("kind" in parsed)) return null;
+    const fields = parsed as Record<string, unknown>;
+    const hasText = (...keys: string[]) => keys.every((key) => typeof fields[key] === "string");
+    const optionalText = (...keys: string[]) => keys.every((key) => fields[key] === undefined || typeof fields[key] === "string");
+    switch (parsed.kind) {
+      case "contact":
+        return hasText("name", "phone") && optionalText("email") ? parsed as StructuredContent : null;
+      case "poll":
+        return hasText("question") && Array.isArray(fields.options) && fields.options.length >= 2 &&
+          fields.options.every((option) => typeof option === "string") ? parsed as StructuredContent : null;
+      case "event":
+        return hasText("title", "date") && optionalText("time", "location", "notes") ? parsed as StructuredContent : null;
+      case "sticker":
+        return hasText("sticker") ? parsed as StructuredContent : null;
+      case "document":
+      case "video":
+        return hasText("title", "fileName") && optionalText("mimeType") &&
+          (fields.size === undefined || typeof fields.size === "number" && Number.isFinite(fields.size)) ?
+          parsed as StructuredContent : null;
+      default:
+        return null;
+    }
   } catch {
     return null;
   }
-
-  return null;
 }
 
 function formatBytes(size?: number) {
@@ -92,19 +111,24 @@ export function MessageBubble({
   const attachmentSize = message.attachment?.size ?? attachmentKind?.size;
   const video = message.attachment ? message.attachment.mimeType.startsWith("video/") : attachmentKind?.kind === "video";
   const visibleAttachment = mediaReady && attachmentUrl && failedAttachment !== attachmentUrl ? attachmentUrl : null;
+  const optionCount = structured?.kind === "poll" ? structured.options.length : 0;
   const { pollVotes, myPollVote, groupedReactions, pollCounts } = useMemo(() => {
     const reactions = message.reactions || [];
-    const votes = reactions.filter((reaction) => reaction.emoji.startsWith("poll:"));
-    const grouped = reactions
-      .filter((reaction) => !reaction.emoji.startsWith("poll:"))
-      .reduce<Record<string, number>>((acc, reaction) => {
-        acc[reaction.emoji] = (acc[reaction.emoji] || 0) + 1;
-        return acc;
-      }, {});
-    const counts = votes.reduce<Record<string, number>>((acc, reaction) => {
-      acc[reaction.emoji] = (acc[reaction.emoji] || 0) + 1;
-      return acc;
-    }, {});
+    const byVoter = new Map<number, (typeof reactions)[number]>();
+    const grouped: Record<string, number> = Object.create(null);
+    for (const reaction of reactions) {
+      if (!reaction.emoji.startsWith("poll:")) {
+        grouped[reaction.emoji] = (grouped[reaction.emoji] ?? 0) + 1;
+        continue;
+      }
+      const option = /^poll:(0|[1-9]\d*)$/.exec(reaction.emoji);
+      if (!option || Number(option[1]) >= optionCount) continue;
+      const previous = byVoter.get(reaction.userId);
+      if (!previous || previous.id < reaction.id) byVoter.set(reaction.userId, reaction);
+    }
+    const votes = [...byVoter.values()];
+    const counts: Record<string, number> = Object.create(null);
+    for (const vote of votes) counts[vote.emoji] = (counts[vote.emoji] ?? 0) + 1;
 
     return {
       pollVotes: votes,
@@ -112,7 +136,7 @@ export function MessageBubble({
       groupedReactions: grouped,
       pollCounts: counts
     };
-  }, [message.reactions, currentUserId]);
+  }, [message.reactions, currentUserId, optionCount]);
 
   function editMessage() {
     if (structured) return;

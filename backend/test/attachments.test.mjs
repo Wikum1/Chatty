@@ -65,6 +65,7 @@ test("attachments over HTTP and normal Socket.IO messaging", { timeout: 90000 },
   const hub = initSocket(server);
   t.after(async () => {
     await hub.close();
+    await hub.drainPresence();
     await prisma.$disconnect();
   });
   server.listen(0, "127.0.0.1");

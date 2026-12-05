@@ -428,6 +428,10 @@ export function ChatWindow({
     event.preventDefault();
     const options = pollForm.options.map((option) => option.trim()).filter(Boolean);
     if (!pollForm.question.trim() || options.length < 2) return;
+    if (new Set(options.map((option) => option.toLowerCase())).size !== options.length) {
+      setMiniPanel("Use a different label for each poll option.");
+      return;
+    }
 
     onSendStructuredMessage({
       kind: "poll",
@@ -863,6 +867,7 @@ export function ChatWindow({
             <form onSubmit={submitPoll} className="space-y-2">
               <input
                 value={pollForm.question}
+                maxLength={300}
                 onChange={(event) => setPollForm((form) => ({ ...form, question: event.target.value }))}
                 className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm outline-none focus:border-emerald-500 dark:border-zinc-800 dark:bg-zinc-950"
                 placeholder="Poll question"
@@ -887,6 +892,7 @@ export function ChatWindow({
                 <button
                   type="button"
                   onClick={() => setPollForm((form) => ({ ...form, options: [...form.options, ""] }))}
+                  disabled={pollForm.options.length >= 20}
                   className="rounded-xl border border-zinc-200 px-4 py-2 text-sm font-black text-zinc-600 dark:border-zinc-800 dark:text-zinc-200"
                 >
                   Add option

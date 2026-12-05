@@ -5,13 +5,17 @@ import { prisma } from "./prisma.js";
 import { initSocket } from "./socket/index.js";
 
 const server = http.createServer(app);
-initSocket(server);
+const io = initSocket(server);
 
 server.listen(config.port, () => {
   console.log(`Chatty API running on http://localhost:${config.port}`);
 });
 
-process.on("SIGINT", async () => {
+async function shutdown() {
+  await io.close();
+  await io.drainPresence();
   await prisma.$disconnect();
-  process.exit(0);
-});
+}
+
+process.once("SIGINT", shutdown);
+process.once("SIGTERM", shutdown);

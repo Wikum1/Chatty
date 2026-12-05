@@ -1,6 +1,6 @@
 import dotenv from "dotenv";
 
-dotenv.config();
+dotenv.config({ quiet: true });
 
 const required = ["DATABASE_URL", "JWT_SECRET"] as const;
 
@@ -10,9 +10,15 @@ for (const key of required) {
   }
 }
 
+const secret = process.env.JWT_SECRET!;
+if (process.env.NODE_ENV === "production" &&
+  (Buffer.byteLength(secret) < 32 || /^(change|replace|your|development|example)[_-]/i.test(secret))) {
+  throw new Error("JWT_SECRET must be a strong production signing key");
+}
+
 export const config = {
   port: Number(process.env.PORT || 5000),
   clientUrl: process.env.CLIENT_URL || "http://localhost:3000",
-  jwtSecret: process.env.JWT_SECRET as string,
+  jwtSecret: secret,
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || "7d"
 };

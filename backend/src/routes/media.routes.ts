@@ -1,8 +1,12 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { Router, type CookieOptions, type Request } from "express";
 import { config } from "../config.js";
 import { downloadAttachment } from "../controllers/attachment.controller.js";
 import { requireAuth } from "../middleware/auth.js";
+import { assertSessionActive, revokeSession } from "../utils/jwt.js";
+import { disconnectSession } from "../socket/realtime.js";
+import { ApiError } from "../utils/api-error.js";
+import { rateLimit } from "../utils/rate-limit.js";
 
 const origin = new URL(config.clientUrl);
 const secure = origin.protocol === "https:";
@@ -20,11 +24,11 @@ type MediaSession = {
   userId: number;
   bearerId: string;
   expiresAt: number;
+  exp: number;
 };
 
 const sessions = new Map<string, MediaSession>();
 const sessionsByBearer = new Map<string, string>();
-const revoked = new Map<string, number>();
 
 function removeSession(id: string) {
   const session = sessions.get(id);
@@ -38,9 +42,6 @@ setInterval(() => {
   for (const [id, session] of sessions) {
     if (session.expiresAt <= now) removeSession(id);
   }
-  for (const [id, expiresAt] of revoked) {
-    if (expiresAt <= now) revoked.delete(id);
-  }
 }, sessionDuration).unref();
 
 function getSessionId(req: Request) {
@@ -49,13 +50,9 @@ function getSessionId(req: Request) {
 
 function getSession(id: string | undefined) {
   const session = id ? sessions.get(id) : undefined;
-  if (session && session.expiresAt > Date.now() && !revoked.has(session.bearerId)) return session;
+  if (session && session.expiresAt > Date.now()) return session;
   if (id) removeSession(id);
   return undefined;
-}
-
-function getBearerId(req: Request) {
-  return createHash("sha256").update(req.get("Authorization") ?? "").digest("hex");
 }
 
 export const mediaRouter = Router();
@@ -72,31 +69,30 @@ mediaRouter.use((_req, res, next) => {
 
 mediaRouter.use("/session", (req, res, next) => {
   if ((!secure && !loopback) || req.get("Origin") !== origin.origin || req.get("X-Chatty-Media") !== "1") {
-    return res.status(403).json({ message: "Media session request rejected" });
+    throw new ApiError(403, "INVALID_ORIGIN", "Media session request rejected");
   }
   next();
 });
 
-mediaRouter.post("/session", requireAuth, (req, res) => {
-  const bearerId = getBearerId(req);
+mediaRouter.post("/session", requireAuth, rateLimit(30, 60000, (req) => String(req.user!.userId)), (req, res) => {
+  const { sessionHash: bearerId, exp, userId } = req.user!;
   const now = Date.now();
-  const expiresAt = Math.min((req.user?.exp ?? 0) * 1000, now + sessionDuration);
-  if (!req.user || expiresAt <= now || revoked.has(bearerId)) {
-    return res.status(401).json({ message: "Media session expired" });
-  }
+  const expiresAt = Math.min(exp * 1000, now + sessionDuration);
+  if (expiresAt <= now) throw new ApiError(401, "INVALID_SESSION", "Media session expired");
 
   const currentId = getSessionId(req);
   const previousId = sessionsByBearer.get(bearerId);
   const id = previousId && getSession(previousId) ? previousId : randomBytes(32).toString("base64url");
   if (currentId && currentId !== id) removeSession(currentId);
-  sessions.set(id, { userId: req.user.userId, bearerId, expiresAt });
+  sessions.set(id, { userId, bearerId, expiresAt, exp });
   sessionsByBearer.set(bearerId, id);
   return res.cookie(cookieName, id, { ...cookieOptions, maxAge: expiresAt - now }).status(204).end();
 });
 
-mediaRouter.delete("/session", requireAuth, (req, res) => {
-  const bearerId = getBearerId(req);
-  revoked.set(bearerId, (req.user?.exp ?? 0) * 1000);
+mediaRouter.delete("/session", requireAuth, async (req, res) => {
+  const bearerId = req.user!.sessionHash;
+  await revokeSession(req.user!);
+  disconnectSession(bearerId);
   const previousId = sessionsByBearer.get(bearerId);
   if (previousId) removeSession(previousId);
   const id = getSessionId(req);
@@ -106,6 +102,7 @@ mediaRouter.delete("/session", requireAuth, (req, res) => {
 
 mediaRouter.get("/messages/:messageId", async (req, res, next) => {
   const session = getSession(getSessionId(req));
-  if (!session) return res.status(401).json({ message: "Media session required" });
+  if (!session) throw new ApiError(401, "INVALID_SESSION", "Media session required");
+  await assertSessionActive({ userId: session.userId, sessionHash: session.bearerId, exp: session.exp });
   await downloadAttachment(req, res, next, session.userId);
 });

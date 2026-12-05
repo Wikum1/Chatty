@@ -4,6 +4,7 @@ import { z } from "zod";
 import { prisma } from "../prisma.js";
 import { baseMimeType, getAttachmentFormat } from "../services/attachment-format.js";
 import { maxAttachmentBytes, storeValidatedFile } from "../services/attachment-storage.js";
+import { ApiError } from "../utils/api-error.js";
 
 const uploadSchema = z.object({
   dataUrl: z.string().min(1),
@@ -20,28 +21,28 @@ function allowsKind(kind: z.infer<typeof uploadSchema>["kind"], mimeType: string
 
 export async function uploadFile(req: Request, res: Response) {
   const data = uploadSchema.safeParse(req.body);
-  if (!data.success) return res.status(400).json({ message: "Invalid attachment upload" });
+  if (!data.success) throw new ApiError(400, "INVALID_INPUT", "Invalid attachment upload");
   const { dataUrl, fileName, mimeType, kind } = data.data;
 
   const separator = dataUrl.indexOf(",");
   if (separator <= 5 || separator > 150 || !dataUrl.startsWith("data:") ||
     !dataUrl.slice(5, separator).toLowerCase().endsWith(";base64") ||
     baseMimeType(dataUrl.slice(5, separator)) !== baseMimeType(mimeType)) {
-    return res.status(400).json({ message: "Invalid file data" });
+    throw new ApiError(400, "INVALID_INPUT", "Invalid file data");
   }
   const encoded = dataUrl.slice(separator + 1);
   const padding = encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0;
   if (encoded.length / 4 * 3 - padding > maxAttachmentBytes) {
-    return res.status(413).json({ message: "File must be 50MB or smaller" });
+    throw new ApiError(413, "PAYLOAD_TOO_LARGE", "File must be 50MB or smaller");
   }
   if (!encoded.length || encoded.length % 4 !== 0 || /[^A-Za-z0-9+/]/.test(encoded.slice(0, encoded.length - padding))) {
-    return res.status(400).json({ message: "Invalid file data" });
+    throw new ApiError(400, "INVALID_INPUT", "Invalid file data");
   }
 
   const buffer = Buffer.from(encoded, "base64");
   const format = getAttachmentFormat(buffer, mimeType, fileName);
   if (!format || !allowsKind(kind, format.mimeType)) {
-    return res.status(415).json({ message: "Unsupported file type or file contents do not match" });
+    throw new ApiError(415, "UNSUPPORTED_FILE", "Unsupported file type or file contents do not match");
   }
 
   const file = await storeValidatedFile(buffer, format.extension);

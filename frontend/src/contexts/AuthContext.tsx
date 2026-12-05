@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
-import { apiFetch, updateMediaSession } from "@/lib/api";
+import { apiFetch, sessionEndedEvent, updateMediaSession } from "@/lib/api";
 import type { User } from "@/lib/types";
 
 type AuthContextValue = {
@@ -26,6 +26,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [mediaToken, setMediaToken] = useState<string | null>(null);
   const userId = user?.id;
 
+  const clearSession = useCallback(() => {
+    localStorage.removeItem("chatty_token");
+    setToken(null);
+    setUser(null);
+    setMediaToken(null);
+  }, []);
+
+  useEffect(() => {
+    window.addEventListener(sessionEndedEvent, clearSession);
+    return () => window.removeEventListener(sessionEndedEvent, clearSession);
+  }, [clearSession]);
+
   useEffect(() => {
     const savedToken = localStorage.getItem("chatty_token");
     if (!savedToken) {
@@ -35,10 +47,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     setToken(savedToken);
     apiFetch<{ user: User }>("/auth/me")
-      .then((data) => setUser(data.user))
+      .then((data) => {
+        if (localStorage.getItem("chatty_token") === savedToken) setUser(data.user);
+      })
       .catch(() => {
-        localStorage.removeItem("chatty_token");
-        setToken(null);
+        if (localStorage.getItem("chatty_token") === savedToken) setToken(null);
       })
       .finally(() => setIsLoading(false));
   }, []);
@@ -117,12 +130,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const logout = useCallback(async () => {
     if (token) await updateMediaSession(token, "DELETE");
-    localStorage.removeItem("chatty_token");
-    setToken(null);
-    setUser(null);
-    setMediaToken(null);
+    clearSession();
     router.push("/login");
-  }, [router, token]);
+  }, [clearSession, router, token]);
 
   const mediaReady = Boolean(userId && token && mediaToken === token);
   const value = useMemo(

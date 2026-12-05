@@ -1,0 +1,92 @@
+import type { Server } from "socket.io";
+import type { Prisma } from "@prisma/client";
+import { authorizeChatAction, withChatLock } from "../services/chat-access.js";
+import { messageInclude, presentMessage } from "../services/message.service.js";
+import { prisma } from "../prisma.js";
+
+let io: Server | undefined;
+
+export function bindRealtime(server: Server) {
+  io = server;
+}
+
+export const userRoom = (userId: number) => `user:${userId}`;
+export const chatRoom = (chatId: number) => `chat:${chatId}`;
+export const sessionRoom = (sessionHash: string) => `session:${sessionHash}`;
+
+export function disconnectSession(sessionHash: string) {
+  io?.in(sessionRoom(sessionHash)).disconnectSockets(true);
+}
+
+export function emitToUser(userId: number, event: string, payload: unknown) {
+  io?.to(userRoom(userId)).emit(event, payload);
+}
+
+type ChatEvent = { event: string; payload: unknown };
+
+export async function publishChat(chatId: number, events: ChatEvent[] | ((tx: Prisma.TransactionClient) => Promise<ChatEvent[]>), options: {
+  actorId?: number;
+  excludeActor?: boolean;
+  removedUserId?: number;
+  subscribedOnly?: boolean;
+  strict?: boolean;
+} = {}) {
+  if (!io) return;
+  const server = io;
+  try {
+    await withChatLock(chatId, async (tx) => {
+      if (options.actorId !== undefined) await authorizeChatAction(tx, chatId, options.actorId);
+      const members = await tx.chatMember.findMany({ where: { chatId }, select: { userId: true } });
+      const currentIds = new Set(members.map((member) => member.userId));
+
+      if (options.removedUserId !== undefined && !currentIds.has(options.removedUserId)) {
+        const removed = userRoom(options.removedUserId);
+        server.in(removed).socketsLeave(chatRoom(chatId));
+        server.to(removed).emit("chat_removed", { chatId });
+      }
+
+      if (options.excludeActor) currentIds.delete(options.actorId!);
+      const outgoing = typeof events === "function" ? await events(tx) : events;
+      if (options.subscribedOnly) {
+        // Use membership as the permission check, and the room only as a subscription filter.
+        const subscribers = await server.in(chatRoom(chatId)).fetchSockets();
+        for (const socket of subscribers) {
+          if (currentIds.has(socket.data.user?.userId)) {
+            for (const event of outgoing) socket.emit(event.event, event.payload);
+          }
+        }
+      } else if (currentIds.size) {
+        const rooms = [...currentIds].map(userRoom);
+        for (const event of outgoing) server.to(rooms).emit(event.event, event.payload);
+      }
+    });
+  } catch (error) {
+    if (options.strict) throw error;
+    // A committed mutation remains successful even if its notification cannot be sent.
+    console.error("Chat notification skipped", error instanceof Error ? error.name : typeof error);
+  }
+}
+
+export async function publishMessage(message: { id: number; chatId: number }, event: string, actorId?: number) {
+  await publishChat(message.chatId, async (tx) => {
+    // Another tab may have edited or deleted the message since the original mutation committed.
+    const current = await tx.message.findUnique({ where: { id: message.id }, include: messageInclude });
+    if (!current) return [];
+    const safe = presentMessage(current);
+    const events: ChatEvent[] = [{ event, payload: safe }];
+    if (event === "receive_message") events.push({ event: "chat_updated", payload: { chatId: current.chatId, message: safe } });
+    return events;
+  }, { actorId });
+}
+
+export async function publishPresence(userId: number, isOnline: boolean, lastSeen?: Date) {
+  if (!io) return;
+  const peers = await prisma.chatMember.findMany({
+    where: { userId: { not: userId }, chat: { members: { some: { userId } } } },
+    distinct: ["userId"],
+    select: { userId: true }
+  });
+  if (peers.length) {
+    io.to(peers.map((peer) => userRoom(peer.userId))).emit(isOnline ? "user_online" : "user_offline", { userId, lastSeen });
+  }
+}

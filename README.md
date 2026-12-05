@@ -216,11 +216,38 @@ dedicated MySQL schema named `chatty_attachment_test_*`. The suite uses
 synthetic data and its own temporary upload directory. Install the frontend
 dependencies first so the suite can verify messages through Socket.IO.
 
+## Application security
+
+For an existing database, run the additive session update from `backend`
+before starting the updated API:
+
+```bash
+npx prisma db execute --schema prisma/schema.prisma --file prisma/updates/20261205_revoked_sessions.sql
+npx prisma generate
+```
+
+The update creates the token-revocation table. Existing accounts, chats and
+attachments stay in place. New installations get the table from the Prisma
+schema. Revocation covers REST, WebSocket and attachment access. Signing out
+revokes the current login while other logins remain active.
+
+Use HTTPS and a separate, randomly generated JWT signing key of at least
+32 bytes in production. The browser uses the existing bearer-token flow.
+HTTP and socket rate limits are kept per backend instance. If Express is
+behind a reverse proxy, configure `TRUSTED_PROXY` with the actual proxy
+addresses or subnets before relying on forwarded client addresses.
+Multiple backend instances also need a shared Socket.IO adapter to propagate
+room evictions and logout disconnects across instances.
+
+Run `npm run test:security` from `backend` after compiling. It uses the same
+dedicated MySQL test schema and frontend dependencies as the attachment suite.
+
 ## Useful Backend Routes
 
 ```txt
 POST   /api/auth/register
 POST   /api/auth/login
+POST   /api/auth/logout
 GET    /api/auth/me
 GET    /api/users/search?q=name
 PATCH  /api/users/profile
