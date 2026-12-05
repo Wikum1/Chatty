@@ -4,6 +4,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import {
   BarChart3,
   CalendarDays,
+  Check,
   CheckCheck,
   Edit3,
   FileText,
@@ -11,7 +12,7 @@ import {
   Trash2,
   UserRound
 } from "lucide-react";
-import type { Message } from "@/lib/types";
+import type { ChatMember, Message } from "@/lib/types";
 
 type StructuredContent =
   | {
@@ -87,10 +88,23 @@ function cardClass(isMine: boolean) {
   return `mb-1 rounded-2xl p-3 ${isMine ? "bg-white/15" : "bg-zinc-100 dark:bg-zinc-800"}`;
 }
 
+function receiptStatus(message: Message, members: ChatMember[]) {
+  const receipts = new Map(message.receipts?.filter(({ userId }) => userId !== message.senderId)
+    .map((receipt) => [receipt.userId, receipt]));
+  const originalAudience = message.clientMessageId ? [...receipts.keys()] : members
+    .filter(({ userId, joinedAt }) => userId !== message.senderId && (!joinedAt || joinedAt <= message.createdAt))
+    .map(({ userId }) => userId);
+  if (!originalAudience.length) return "Sent";
+  if (originalAudience.every((userId) => receipts.get(userId)?.seenAt)) return "Seen";
+  if (originalAudience.every((userId) => receipts.get(userId)?.deliveredAt)) return "Delivered";
+  return "Sent";
+}
+
 export function MessageBubble({
   message,
   isMine,
   currentUserId,
+  members,
   onEdit,
   onDelete,
   onReact
@@ -98,11 +112,13 @@ export function MessageBubble({
   message: Message;
   isMine: boolean;
   currentUserId: number;
+  members: ChatMember[];
   onEdit: (messageId: number, content: string) => void;
   onDelete: (messageId: number) => void;
   onReact: (messageId: number, emoji: string) => void;
 }) {
   const structured = useMemo(() => parseStructuredContent(message.content), [message.content]);
+  const status = isMine ? receiptStatus(message, members) : undefined;
   const { mediaReady } = useAuth();
   const [failedAttachment, setFailedAttachment] = useState<string | null>(null);
   const attachmentKind = structured?.kind === "video" || structured?.kind === "document" ? structured : null;
@@ -304,7 +320,11 @@ export function MessageBubble({
           <div className={`mt-1 flex items-center justify-end gap-1 text-[10px] ${isMine ? "text-white/75" : "text-zinc-400"}`}>
             <span>{format(new Date(message.createdAt), "h:mm a")}</span>
             {message.isEdited && <span>edited</span>}
-            {isMine && <CheckCheck size={13} />}
+            {status && !message.deletedForEveryone && (
+              <span title={status} aria-label={status} className={status === "Seen" ? "text-sky-200" : ""}>
+                {status === "Sent" ? <Check size={13} /> : <CheckCheck size={13} />}
+              </span>
+            )}
           </div>
         </div>
 

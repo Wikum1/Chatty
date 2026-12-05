@@ -17,6 +17,7 @@ export type ChatMember = {
   isPinned: boolean;
   isArchived: boolean;
   isMuted: boolean;
+  joinedAt?: string;
   user: User;
 };
 
@@ -42,6 +43,8 @@ export type Message = {
   senderId: number;
   type: "TEXT" | "IMAGE" | "AUDIO" | "FILE" | "SYSTEM";
   content: string;
+  clientMessageId?: string | null;
+  syncVersion?: number;
   attachmentUrl?: string | null;
   attachment?: { fileName: string; mimeType: string; size: number } | null;
   replyToId?: number | null;

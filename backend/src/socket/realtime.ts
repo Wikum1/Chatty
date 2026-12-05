@@ -79,6 +79,19 @@ export async function publishMessage(message: { id: number; chatId: number }, ev
   }, { actorId });
 }
 
+export async function publishReceipts(result: { chatId: number; userId: number; messageIds: number[]; unreadCount: number }) {
+  if (!result.messageIds.length) return;
+  await publishChat(result.chatId, async (tx) => {
+    const messages = await tx.message.findMany({
+      where: { chatId: result.chatId, id: { in: result.messageIds } }, include: messageInclude
+    });
+    return [{
+      event: "message_receipts",
+      payload: { chatId: result.chatId, userId: result.userId, unreadCount: result.unreadCount, messages: messages.map(presentMessage) }
+    }];
+  }, { actorId: result.userId });
+}
+
 export async function publishPresence(userId: number, isOnline: boolean, lastSeen?: Date) {
   if (!io) return;
   const peers = await prisma.chatMember.findMany({

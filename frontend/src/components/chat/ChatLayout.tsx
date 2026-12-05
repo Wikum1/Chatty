@@ -2,12 +2,15 @@
 
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { apiFetch, uploadChatFile, type UploadKind } from "@/lib/api";
+import { apiFetch, getToken, type UploadKind } from "@/lib/api";
 import type { Chat, Message, User } from "@/lib/types";
 import { useAuth } from "@/contexts/AuthContext";
 import { useSocket } from "@/contexts/SocketContext";
 import { ChatSidebar, type ChatFilter } from "./ChatSidebar";
 import { ChatWindow } from "./ChatWindow";
+import { useChatDraft } from "./useChatDraft";
+import { useChatTimeline } from "./useChatTimeline";
+import { useMessageOutbox } from "./useMessageOutbox";
 
 export type CallType = "voice" | "video";
 
@@ -28,15 +31,13 @@ function getChatSortTime(chat: Chat) {
 
 export function ChatLayout() {
   const router = useRouter();
-  const { user, isLoading, logout, setUser } = useAuth();
+  const { user, token, isLoading, logout, setUser } = useAuth();
   const { socket } = useSocket();
 
   const [chats, setChats] = useState<Chat[]>([]);
   const [selectedChat, setSelectedChat] = useState<Chat | null>(null);
-  const [messages, setMessages] = useState<Message[]>([]);
   const [search, setSearch] = useState("");
   const [searchResults, setSearchResults] = useState<User[]>([]);
-  const [messageText, setMessageText] = useState("");
   const [typingText, setTypingText] = useState("");
   const [chatFilter, setChatFilter] = useState<ChatFilter>("chats");
   const [groupMode, setGroupMode] = useState(false);
@@ -54,9 +55,9 @@ export function ChatLayout() {
   const cameraVideoTrackRef = useRef<MediaStreamTrack | null>(null);
   const screenVideoTrackRef = useRef<MediaStreamTrack | null>(null);
   const chatsReloadTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const messagesReloadTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const loadChatsPromiseRef = useRef<Promise<void> | null>(null);
-  const messagesRequestRef = useRef(0);
+  const chatRequestRef = useRef(0);
+  const lastTypingAt = useRef(0);
+  const pendingDrafts = useRef(new Set<number>());
   const viewedChatRef = useRef<number | undefined>(undefined);
   const selectedChatId = selectedChat?.id;
 
@@ -65,31 +66,17 @@ export function ChatLayout() {
   }, [isLoading, user, router]);
 
   const loadChats = useCallback(async () => {
-    if (loadChatsPromiseRef.current) return loadChatsPromiseRef.current;
-
-    const task = (async () => {
-      const data = await apiFetch<{ chats: Chat[] }>("/chats");
-      setChats(data.chats);
-      setSelectedChat((current) => {
-        if (!current) return current;
-        return data.chats.find((chat) => chat.id === current.id) || current;
-      });
-    })();
-
-    loadChatsPromiseRef.current = task;
-
-    try {
-      await task;
-    } finally {
-      if (loadChatsPromiseRef.current === task) loadChatsPromiseRef.current = null;
-    }
-  }, []);
-
-  const loadMessages = useCallback(async (chatId: number) => {
-    const requestId = ++messagesRequestRef.current;
-    const data = await apiFetch<{ messages: Message[] }>(`/messages/${chatId}`);
-    if (messagesRequestRef.current !== requestId) return;
-    setMessages(data.messages);
+    const session = getToken();
+    if (!session) return;
+    const requestId = ++chatRequestRef.current;
+    const data = await apiFetch<{ chats: Chat[] }>("/chats", { signal: AbortSignal.timeout(12000) });
+    if (chatRequestRef.current !== requestId || getToken() !== session) return;
+    setChats(data.chats);
+    const selectedId = viewedChatRef.current;
+    if (selectedId === undefined) return;
+    const selected = data.chats.find((chat) => chat.id === selectedId) ?? null;
+    if (!selected) viewedChatRef.current = undefined;
+    setSelectedChat(selected);
   }, []);
 
   const scheduleLoadChats = useCallback(
@@ -97,40 +84,47 @@ export function ChatLayout() {
       if (chatsReloadTimeoutRef.current) clearTimeout(chatsReloadTimeoutRef.current);
       chatsReloadTimeoutRef.current = setTimeout(() => {
         chatsReloadTimeoutRef.current = null;
-        void loadChats();
+        void loadChats().catch(() => {});
       }, delay);
     },
     [loadChats]
   );
 
-  const scheduleLoadMessages = useCallback(
-    (chatId: number, delay = 250) => {
-      if (messagesReloadTimeoutRef.current) clearTimeout(messagesReloadTimeoutRef.current);
-      messagesReloadTimeoutRef.current = setTimeout(() => {
-        messagesReloadTimeoutRef.current = null;
-        void loadMessages(chatId);
-      }, delay);
-    },
-    [loadMessages]
-  );
-
   const selectChat = useCallback((chat: Chat) => {
-    if (messagesReloadTimeoutRef.current) {
-      clearTimeout(messagesReloadTimeoutRef.current);
-      messagesReloadTimeoutRef.current = null;
-    }
-
-    messagesRequestRef.current += 1;
     viewedChatRef.current = chat.id;
     setSelectedChat(chat);
-    setMessages([]);
     setTypingText("");
   }, []);
+
+  const closeChat = useCallback(() => {
+    viewedChatRef.current = undefined;
+    setSelectedChat(null);
+    setTypingText("");
+  }, []);
+
+  const handleAccessLost = useCallback((chatId: number) => {
+    chatRequestRef.current++;
+    setChats((current) => current.filter((chat) => chat.id !== chatId));
+    if (viewedChatRef.current === chatId) closeChat();
+    scheduleLoadChats();
+  }, [closeChat, scheduleLoadChats]);
+
+  const { messages, applyMessages, hasOlder, loadingOlder, loadOlder, reportVisible, getLatestMessage } = useChatTimeline({
+    chatId: selectedChatId, socket, userId: user?.id, token, onError: setError,
+    onChatsChanged: scheduleLoadChats, onAccessLost: handleAccessLost
+  });
+  const draft = useChatDraft(user?.id, selectedChatId);
+  const onAccepted = useCallback((message: Message) => {
+    applyMessages([message]);
+    scheduleLoadChats();
+  }, [applyMessages, scheduleLoadChats]);
+  const outbox = useMessageOutbox(user?.id, token, onAccepted, setError);
+  const pendingMessages = outbox.pending.filter((message) => message.chatId === selectedChatId &&
+    !messages.some((saved) => saved.clientMessageId === message.id && saved.senderId === user?.id));
 
   useEffect(() => {
     return () => {
       if (chatsReloadTimeoutRef.current) clearTimeout(chatsReloadTimeoutRef.current);
-      if (messagesReloadTimeoutRef.current) clearTimeout(messagesReloadTimeoutRef.current);
     };
   }, []);
 
@@ -207,7 +201,10 @@ export function ChatLayout() {
   );
 
   useEffect(() => {
-    if (user) loadChats();
+    if (!user) return;
+    void loadChats().catch((error: unknown) => {
+      if (navigator.onLine) setError(error instanceof Error ? error.message : "Could not load chats");
+    });
   }, [user, loadChats]);
 
   useEffect(() => {
@@ -216,112 +213,82 @@ export function ChatLayout() {
       return;
     }
 
+    const controller = new AbortController();
     const timeout = setTimeout(async () => {
       try {
-        const data = await apiFetch<{ users: User[] }>(`/users/search?q=${encodeURIComponent(search)}`);
-        setSearchResults(data.users);
+        const data = await apiFetch<{ users: User[] }>(`/users/search?q=${encodeURIComponent(search)}`,
+          { signal: controller.signal });
+        if (!controller.signal.aborted) setSearchResults(data.users);
       } catch (err) {
-        setError(err instanceof Error ? err.message : "User search failed");
+        if (!controller.signal.aborted) setError(err instanceof Error ? err.message : "User search failed");
       }
     }, 300);
 
-    return () => clearTimeout(timeout);
+    return () => { controller.abort(); clearTimeout(timeout); };
   }, [search]);
 
   useEffect(() => {
-    if (!socket || !selectedChatId) return;
-
-    socket.emit("join_chat", selectedChatId);
-    socket.emit("mark_seen", { chatId: selectedChatId });
-    void loadMessages(selectedChatId).catch((error: unknown) => {
-      if (viewedChatRef.current === selectedChatId) {
-        setError(error instanceof Error ? error.message : "Could not load messages");
-      }
-    });
-    return () => { socket.emit("leave_chat", selectedChatId); };
-  }, [socket, selectedChatId, loadMessages]);
+    lastTypingAt.current = 0;
+    return () => {
+      if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+      if (socket?.connected && selectedChatId) socket.volatile.emit("stop_typing", { chatId: selectedChatId });
+    };
+  }, [socket, selectedChatId]);
 
   useEffect(() => {
-    if (!socket) return;
+    const typers = new Map<number, ReturnType<typeof setTimeout>>();
+    const updateChat = () => scheduleLoadChats();
+    const reconnect = () => scheduleLoadChats(0);
+    const handleChatRemoved = ({ chatId }: { chatId: number }) => handleAccessLost(chatId);
 
-    function receiveMessage(message: Message) {
-      setMessages((current) => {
-        if (current.some((item) => item.id === message.id)) return current;
-        if (selectedChat?.id !== message.chatId) return current;
-        return [...current, message];
-      });
-    }
-
-    function replaceMessage(message: Message) {
-      setMessages((current) => current.map((item) => (item.id === message.id ? message : item)));
-      scheduleLoadChats();
-    }
-
-    function updateChat() {
-      scheduleLoadChats();
-    }
-
-    function handleChatRemoved({ chatId }: { chatId: number }) {
-      setChats((current) => current.filter((chat) => chat.id !== chatId));
-      if (viewedChatRef.current === chatId) {
-        viewedChatRef.current = undefined;
-        messagesRequestRef.current++;
-        if (messagesReloadTimeoutRef.current) clearTimeout(messagesReloadTimeoutRef.current);
-        messagesReloadTimeoutRef.current = null;
-        setSelectedChat(null);
-        setMessages([]);
-        setTypingText("");
-      }
-      scheduleLoadChats();
+    function stop(userId: number) {
+      const timer = typers.get(userId);
+      if (timer) clearTimeout(timer);
+      typers.delete(userId);
+      setTypingText(typers.size ? "typing..." : "");
     }
 
     function handleTyping(payload: { chatId: number; userId: number }) {
-      if (payload.chatId === selectedChat?.id && payload.userId !== user?.id) {
+      if (payload.chatId === viewedChatRef.current && payload.userId !== user?.id) {
+        stop(payload.userId);
+        typers.set(payload.userId, setTimeout(() => stop(payload.userId), 5000));
         setTypingText("typing...");
       }
     }
 
     function handleStopTyping(payload: { chatId: number; userId: number }) {
-      if (payload.chatId === selectedChat?.id && payload.userId !== user?.id) {
-        setTypingText("");
-      }
-    }
-
-    function handleSeen(payload: { chatId: number }) {
-      if (payload.chatId === selectedChat?.id) scheduleLoadMessages(payload.chatId);
-      scheduleLoadChats();
+      if (payload.chatId === viewedChatRef.current) stop(payload.userId);
     }
 
     function refreshOnline() {
       scheduleLoadChats(500);
     }
 
-    socket.on("receive_message", receiveMessage);
-    socket.on("message_edited", replaceMessage);
-    socket.on("message_deleted", replaceMessage);
-    socket.on("message_reacted", replaceMessage);
-    socket.on("chat_updated", updateChat);
-    socket.on("chat_removed", handleChatRemoved);
-    socket.on("typing", handleTyping);
-    socket.on("stop_typing", handleStopTyping);
-    socket.on("message_seen", handleSeen);
-    socket.on("user_online", refreshOnline);
-    socket.on("user_offline", refreshOnline);
+    socket?.on("connect", reconnect);
+    socket?.on("message_edited", updateChat);
+    socket?.on("message_deleted", updateChat);
+    socket?.on("chat_updated", updateChat);
+    socket?.on("chat_removed", handleChatRemoved);
+    socket?.on("typing", handleTyping);
+    socket?.on("stop_typing", handleStopTyping);
+    socket?.on("user_online", refreshOnline);
+    socket?.on("user_offline", refreshOnline);
+    window.addEventListener("online", reconnect);
 
     return () => {
-      socket.off("receive_message", receiveMessage);
-      socket.off("message_edited", replaceMessage);
-      socket.off("message_deleted", replaceMessage);
-      socket.off("message_reacted", replaceMessage);
-      socket.off("chat_updated", updateChat);
-      socket.off("chat_removed", handleChatRemoved);
-      socket.off("typing", handleTyping);
-      socket.off("stop_typing", handleStopTyping);
-      socket.off("message_seen", handleSeen);
-      socket.off("user_online", refreshOnline);
-      socket.off("user_offline", refreshOnline);
+      for (const timer of typers.values()) clearTimeout(timer);
+      socket?.off("connect", reconnect);
+      socket?.off("message_edited", updateChat);
+      socket?.off("message_deleted", updateChat);
+      socket?.off("chat_updated", updateChat);
+      socket?.off("chat_removed", handleChatRemoved);
+      socket?.off("typing", handleTyping);
+      socket?.off("stop_typing", handleStopTyping);
+      socket?.off("user_online", refreshOnline);
+      socket?.off("user_offline", refreshOnline);
+      window.removeEventListener("online", reconnect);
     };
-  }, [socket, selectedChat?.id, user?.id, scheduleLoadChats, scheduleLoadMessages]);
+  }, [socket, selectedChatId, user?.id, scheduleLoadChats, handleAccessLost]);
 
   useEffect(() => {
     if (!socket) return;
@@ -443,97 +410,75 @@ export function ChatLayout() {
   }
 
   function handleTextChange(value: string) {
-    setMessageText(value);
+    draft.change(value);
 
-    if (!socket || !selectedChat) return;
+    if (!socket?.connected || !selectedChat) return;
 
-    socket.emit("typing", { chatId: selectedChat.id });
+    if (Date.now() - lastTypingAt.current > 2000) {
+      socket.volatile.emit("typing", { chatId: selectedChat.id });
+      lastTypingAt.current = Date.now();
+    }
 
     if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
     typingTimeoutRef.current = setTimeout(() => {
-      socket.emit("stop_typing", { chatId: selectedChat.id });
+      if (socket.connected) socket.volatile.emit("stop_typing", { chatId: selectedChat.id });
+      lastTypingAt.current = 0;
     }, 700);
   }
 
-  async function sendSocketMessage(payload: { content: string; type?: Message["type"]; attachmentId?: string }) {
-    if (!socket || !selectedChat || !payload.content.trim()) return;
-    const chatId = selectedChat.id;
-    socket.emit("stop_typing", { chatId });
+  async function sendMessage() {
+    const original = draft.text;
+    const content = original.trim();
+    const chatId = selectedChat?.id;
+    if (!chatId || !content || pendingDrafts.current.has(chatId)) return;
+    pendingDrafts.current.add(chatId);
     try {
-      const response: { ok: boolean; message?: Message; messageText?: string } = await socket.timeout(10000)
-        .emitWithAck("send_message", { chatId, content: payload.content.trim(), type: payload.type || "TEXT", attachmentId: payload.attachmentId });
-      if (!response.ok || !response.message) {
-        setError(response.messageText || "Message could not be sent");
-        return;
+      if (await outbox.enqueue({ chatId, content })) {
+        draft.clearIfUnchanged(original);
+        if (socket?.connected) socket.volatile.emit("stop_typing", { chatId });
       }
-      const message = response.message;
-      setMessages((current) => viewedChatRef.current === chatId && !current.some((item) => item.id === message.id)
-        ? [...current, message]
-        : current);
-    } catch {
-      setError("Message delivery could not be confirmed");
+    } finally {
+      pendingDrafts.current.delete(chatId);
     }
-  }
-
-  function sendMessage() {
-    if (!messageText.trim()) return;
-    const content = messageText.trim();
-    setMessageText("");
-    void sendSocketMessage({ content, type: "TEXT" });
   }
 
   async function uploadAndSendFile(file: File, kind: UploadKind) {
-    if (!selectedChat || !socket) {
-      setError("Open a chat and connect before sending an attachment");
-      return;
-    }
-    try {
-      const { file: { id, fileName, mimeType, size } } = await uploadChatFile(file, kind);
-      const type = mimeType.startsWith("image/") ? "IMAGE" : mimeType.startsWith("audio/") ? "AUDIO" : "FILE";
-      const content = type === "FILE" ? JSON.stringify({
-        kind: mimeType.startsWith("video/") ? "video" : "document",
-        title: fileName, fileName, mimeType, size
-      }) : kind === "voice" ? "Voice message" : fileName;
-      await sendSocketMessage({ content, type, attachmentId: id });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Upload failed");
-    }
+    if (!selectedChat) return false;
+    return outbox.enqueue({ chatId: selectedChat.id, content: kind === "voice" ? "Voice message" : file.name, file, kind });
   }
 
   function sendStructuredMessage(content: Record<string, unknown>) {
-    void sendSocketMessage({ content: JSON.stringify(content), type: "TEXT" });
+    return selectedChat ? outbox.enqueue({ chatId: selectedChat.id, content: JSON.stringify(content) }) : Promise.resolve(false);
   }
 
-  function editMessage(messageId: number, content: string) {
-    if (!socket || !content.trim()) return;
-    socket.emit("edit_message", { messageId, content: content.trim() }, (response: { ok: boolean; message?: Message }) => {
-      if (!response.ok || !response.message) {
-        setError("Message could not be edited");
-        return;
-      }
-      setMessages((current) => current.map((item) => (item.id === response.message!.id ? response.message! : item)));
-    });
+  async function editMessage(messageId: number, content: string) {
+    if (!content.trim()) return;
+    try {
+      const { message } = await apiFetch<{ message: Message }>(`/messages/${messageId}`, {
+        method: "PUT", body: JSON.stringify({ content: content.trim() })
+      });
+      onAccepted(message);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Message could not be edited");
+    }
   }
 
-  function deleteMessage(messageId: number) {
-    if (!socket) return;
-    socket.emit("delete_message_everyone", { messageId }, (response: { ok: boolean; message?: Message }) => {
-      if (!response.ok || !response.message) {
-        setError("Message could not be deleted");
-        return;
-      }
-      setMessages((current) => current.map((item) => (item.id === response.message!.id ? response.message! : item)));
-    });
+  async function deleteMessage(messageId: number) {
+    try {
+      const { message } = await apiFetch<{ message: Message }>(`/messages/${messageId}/everyone`, { method: "DELETE" });
+      onAccepted(message);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Message could not be deleted");
+    }
   }
 
   async function reactToMessage(messageId: number, emoji: string) {
     try {
-      await apiFetch(`/messages/${messageId}/reactions`, {
+      const { message } = await apiFetch<{ message: Message }>(`/messages/${messageId}/reactions`, {
         method: "POST",
         body: JSON.stringify({ emoji })
       });
-      if (selectedChat) await loadMessages(selectedChat.id);
-      await loadChats();
+      applyMessages([message]);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Reaction failed");
     }
@@ -554,10 +499,7 @@ export function ChatLayout() {
       method: "PATCH",
       body: JSON.stringify({ isArchived: !myMember?.isArchived })
     });
-    if (selectedChat?.id === chat.id) {
-      viewedChatRef.current = undefined;
-      setSelectedChat(null);
-    }
+    if (viewedChatRef.current === chat.id) closeChat();
     await loadChats();
   }
 
@@ -784,10 +726,11 @@ export function ChatLayout() {
           />
         </div>
         <ChatWindow
+          key={user.id}
           currentUser={user}
           selectedChat={selectedChat}
           messages={messages}
-          text={messageText}
+          text={draft.text}
           typingText={typingText}
           onTextChange={handleTextChange}
           onSend={sendMessage}
@@ -796,14 +739,19 @@ export function ChatLayout() {
           onEditMessage={editMessage}
           onDeleteMessage={deleteMessage}
           onReactToMessage={reactToMessage}
+          pendingMessages={pendingMessages}
+          sendingMessageId={outbox.sending}
+          online={outbox.online}
+          hasOlder={hasOlder}
+          loadingOlder={loadingOlder}
+          onLoadOlder={loadOlder}
+          onVisibleMessages={reportVisible}
+          getLatestMessage={getLatestMessage}
+          onRecoverMessage={outbox.recover}
           onTogglePin={selectedChat ? () => togglePin(selectedChat) : undefined}
           onToggleArchive={selectedChat ? () => toggleArchive(selectedChat) : undefined}
           onBlockUser={blockSelectedUser}
-          onBackToChats={() => {
-            viewedChatRef.current = undefined;
-            setSelectedChat(null);
-            setMessages([]);
-          }}
+          onBackToChats={closeChat}
           callState={callState}
           localCallStream={localCallStream}
           remoteCallStream={remoteCallStream}

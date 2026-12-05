@@ -2,6 +2,8 @@ import { authorizeChatAction, withChatLock } from "./chat-access.js";
 import { findMessageChat } from "./message.service.js";
 import { storedPollOptionCount } from "../utils/message-input.js";
 import { ApiError } from "../utils/api-error.js";
+import { nextMessageVersion } from "./message-version.js";
+import { messageInclude, presentMessage } from "./message.service.js";
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const reactionEmoji = /[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u;
@@ -29,6 +31,8 @@ export async function addReaction(messageId: number, userId: number, emoji: stri
       update: {},
       create: { messageId, userId, emoji }
     });
-    return { reaction, message: { id: messageId, chatId } };
+    const syncVersion = await nextMessageVersion(tx, chatId);
+    const message = await tx.message.update({ where: { id: messageId }, data: { syncVersion }, include: messageInclude });
+    return { reaction, message: presentMessage(message) };
   });
 }

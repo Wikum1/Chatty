@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   Archive,
@@ -36,17 +36,29 @@ import { getChatDisplay } from "@/lib/chat";
 import { emojiCategories, stickerPacks } from "@/lib/emojiData";
 import type { Chat, Message, User } from "@/lib/types";
 import { MessageBubble } from "./MessageBubble";
+import { useMessageSearch } from "./useMessageSearch";
+import { useVoiceDraft } from "./useVoiceDraft";
+import type { QueuedMessage } from "@/lib/messageQueue";
 
 type Props = {
   currentUser: User;
   selectedChat: Chat | null;
   messages: Message[];
+  pendingMessages: QueuedMessage[];
+  sendingMessageId: string | null;
+  online: boolean;
+  hasOlder: boolean;
+  loadingOlder: boolean;
+  onLoadOlder: () => Promise<void>;
+  onVisibleMessages: (messages: Message[]) => void;
+  getLatestMessage: (message: Message) => Message;
+  onRecoverMessage: (id: string, retry: boolean) => Promise<void>;
   text: string;
   typingText: string;
   onTextChange: (value: string) => void;
   onSend: () => void;
-  onUploadAndSendFile: (file: File, kind: UploadKind) => Promise<void>;
-  onSendStructuredMessage: (content: Record<string, unknown>) => void;
+  onUploadAndSendFile: (file: File, kind: UploadKind) => Promise<boolean>;
+  onSendStructuredMessage: (content: Record<string, unknown>) => Promise<boolean>;
   onEditMessage: (messageId: number, content: string) => void;
   onDeleteMessage: (messageId: number) => void;
   onReactToMessage: (messageId: number, emoji: string) => void;
@@ -74,30 +86,40 @@ type Props = {
   onToggleScreenShare: () => void;
 };
 
-function getSupportedAudioMimeType() {
-  if (typeof MediaRecorder === "undefined") return "";
-
-  const mimeTypes = [
-    "audio/webm;codecs=opus",
-    "audio/webm",
-    "audio/ogg;codecs=opus",
-    "audio/ogg",
-    "audio/mp4"
-  ];
-
-  return mimeTypes.find((mimeType) => MediaRecorder.isTypeSupported(mimeType)) || "";
-}
-
 function formatRecordingSeconds(seconds: number) {
   const mins = Math.floor(seconds / 60).toString().padStart(2, "0");
   const secs = (seconds % 60).toString().padStart(2, "0");
   return `${mins}:${secs}`;
 }
 
+function queuedLabel(message: QueuedMessage) {
+  if (message.kind === "voice") return "Voice message";
+  if (message.file) return message.file.name;
+  if (message.content.startsWith("{")) {
+    try {
+      const data = JSON.parse(message.content);
+      if (data && typeof data === "object") {
+        const label = data.title || data.question || data.name || data.sticker;
+        if (typeof label === "string") return label;
+      }
+    } catch {}
+  }
+  return message.content;
+}
+
 export function ChatWindow({
   currentUser,
   selectedChat,
   messages,
+  pendingMessages,
+  sendingMessageId,
+  online,
+  hasOlder,
+  loadingOlder,
+  onLoadOlder,
+  onVisibleMessages,
+  getLatestMessage,
+  onRecoverMessage,
   text,
   typingText,
   onTextChange,
@@ -132,8 +154,6 @@ export function ChatWindow({
   const [miniPanel, setMiniPanel] = useState<string | null>(null);
   const [toolPanel, setToolPanel] = useState<"contact" | "poll" | "event" | "sticker" | "emoji" | null>(null);
   const [uploading, setUploading] = useState(false);
-  const [recording, setRecording] = useState(false);
-  const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [callSeconds, setCallSeconds] = useState(0);
   const [contactForm, setContactForm] = useState({ name: "", phone: "", email: "" });
   const [pollForm, setPollForm] = useState({ question: "", options: ["", ""] });
@@ -150,19 +170,29 @@ export function ChatWindow({
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const mediaStreamRef = useRef<MediaStream | null>(null);
-  const audioChunksRef = useRef<Blob[]>([]);
-  const cancelVoiceRef = useRef(false);
-  const messagesEndRef = useRef<HTMLDivElement | null>(null);
-
+  const chatId = selectedChat?.id;
+  const voice = useVoiceDraft(chatId, setMiniPanel);
+  const search = useMessageSearch(chatId, searchOpen ? messageQuery : "", online);
+  const list = useRef<HTMLDivElement | null>(null);
+  const sticky = useRef(true);
+  const anchor = useRef<{ id: string; top: number } | null>(null);
+  const currentChat = useRef(chatId);
+  const voiceSubmitting = useRef<File | null>(null);
+  const sendingCardFor = useRef(new Set<number>());
+  const searchChat = useRef(chatId);
   const filteredMessages = useMemo(() => {
-    if (!messageQuery.trim()) return messages;
-
-    return messages.filter((message) =>
-      message.content.toLowerCase().includes(messageQuery.trim().toLowerCase())
-    );
-  }, [messages, messageQuery]);
+    if (!search.searching) return messages;
+    const fold = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+    const query = fold(messageQuery.trim());
+    return (search.results ?? []).flatMap((original) => {
+      const message = getLatestMessage(original);
+      if (message.deletedForEveryone) return [];
+      if (message.content === original.content || fold(message.content).includes(query) ||
+        fold(message.attachment?.fileName ?? "").includes(query)) return [message];
+      return [];
+    });
+  }, [search.searching, search.results, messageQuery, messages, getLatestMessage]);
+  currentChat.current = chatId;
 
   const emojiOptions = useMemo(() => {
     const activeEmojiList =
@@ -187,28 +217,81 @@ export function ChatWindow({
     () => stickerPacks.find((pack) => pack.id === activeStickerPack)?.stickers || stickerPacks[0].stickers,
     [activeStickerPack]
   );
-  const latestMessageId = messages[messages.length - 1]?.id;
+  const lastVisibleId = filteredMessages.at(-1)?.id;
+  const firstVisibleId = filteredMessages[0]?.id;
+  const latestPendingId = pendingMessages.at(-1)?.id;
+  const paginating = search.searching ? search.loading : loadingOlder;
+
+  useLayoutEffect(() => {
+    if (searchChat.current !== chatId) {
+      searchChat.current = chatId;
+      sticky.current = true;
+      anchor.current = null;
+      setSearchOpen(false);
+      setMessageQuery("");
+      setMoreOpen(false);
+      setAttachMenuOpen(false);
+      setToolPanel(null);
+      setMiniPanel(null);
+      setUploading(false);
+      setContactForm({ name: "", phone: "", email: "" });
+      setPollForm({ question: "", options: ["", ""] });
+      setEventForm({ title: "", date: "", time: "", location: "", notes: "" });
+    }
+  }, [chatId]);
+
+  useLayoutEffect(() => {
+    const container = list.current;
+    if (!container) return;
+    if (anchor.current) {
+      const saved = anchor.current;
+      const item = container.querySelector(`[data-message-id="${saved.id}"]`);
+      if (!paginating) {
+        if (item) container.scrollTop += item.getBoundingClientRect().top - saved.top;
+        anchor.current = null;
+      }
+    } else if (!search.searching && sticky.current) {
+      container.scrollTop = container.scrollHeight;
+    }
+  }, [chatId, firstVisibleId, lastVisibleId, latestPendingId, search.searching, paginating]);
+
+  useLayoutEffect(() => {
+    if (search.searching && list.current) list.current.scrollTop = 0;
+    anchor.current = null;
+  }, [search.searching, messageQuery]);
 
   useEffect(() => {
-    if (!selectedChat) return;
-
-    const frame = window.requestAnimationFrame(() => {
-      messagesEndRef.current?.scrollIntoView({ block: "end" });
-    });
-
-    return () => window.cancelAnimationFrame(frame);
-  }, [selectedChat, latestMessageId, filteredMessages.length]);
-
-  useEffect(() => {
-    if (!recording) return;
-
-    setRecordingSeconds(0);
-    const timer = window.setInterval(() => {
-      setRecordingSeconds((seconds) => seconds + 1);
-    }, 1000);
-
-    return () => window.clearInterval(timer);
-  }, [recording]);
+    const container = list.current;
+    if (!container || !filteredMessages.length) return;
+    const visible = new Map(filteredMessages.map((message) => [String(message.id), message]));
+    const targets = container.querySelectorAll<HTMLElement>("[data-message-id]");
+    function report(nodes: Element[]) {
+      const entries = nodes.flatMap((node) => {
+        const message = visible.get((node as HTMLElement).dataset.messageId ?? "");
+        return message ? [message] : [];
+      });
+      if (entries.length) onVisibleMessages(entries);
+    }
+    function inspect() {
+      if (!container) return;
+      const viewport = container.getBoundingClientRect();
+      report([...targets].filter((node) => {
+        const bounds = node.getBoundingClientRect();
+        return Math.min(bounds.bottom, viewport.bottom) - Math.max(bounds.top, viewport.top) >= 8;
+      }));
+    }
+    const observer = new IntersectionObserver((entries) => {
+      report(entries.filter((entry) => entry.intersectionRect.height >= 8).map((entry) => entry.target));
+    }, { root: container, threshold: [0, 0.05] });
+    targets.forEach((node) => observer.observe(node));
+    window.addEventListener("focus", inspect);
+    document.addEventListener("visibilitychange", inspect);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("focus", inspect);
+      document.removeEventListener("visibilitychange", inspect);
+    };
+  }, [filteredMessages, onVisibleMessages]);
 
   useEffect(() => {
     if (callState?.status !== "active") {
@@ -222,15 +305,6 @@ export function ChatWindow({
 
     return () => window.clearInterval(timer);
   }, [callState?.status, callState?.chatId]);
-
-  useEffect(() => {
-    return () => {
-      if (mediaRecorderRef.current?.state === "recording") {
-        mediaRecorderRef.current.stop();
-      }
-      mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
-    };
-  }, []);
 
   useEffect(() => {
     if (localVideoRef.current) {
@@ -278,7 +352,7 @@ export function ChatWindow({
         await onUploadAndSendFile(file, kind);
       }
     } finally {
-      setUploading(false);
+      if (currentChat.current === chatId) setUploading(false);
     }
   }
 
@@ -307,124 +381,56 @@ export function ChatWindow({
     setRecentEmojis((current) => [emoji, ...current.filter((item) => item !== emoji)].slice(0, 24));
   }
 
-  async function startVoiceRecording() {
-    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
-      setMiniPanel("Voice recording is not supported in this browser.");
-      return;
-    }
-
+  async function sendVoiceDraft() {
+    const preview = voice.preview;
+    if (!preview || voiceSubmitting.current) return;
+    voiceSubmitting.current = preview.file;
+    setUploading(true);
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mimeType = getSupportedAudioMimeType();
-      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
-
-      mediaStreamRef.current = stream;
-      audioChunksRef.current = [];
-      cancelVoiceRef.current = false;
-
-      recorder.ondataavailable = (event) => {
-        if (event.data.size > 0) audioChunksRef.current.push(event.data);
-      };
-
-      recorder.onstop = async () => {
-        setRecording(false);
-        setRecordingSeconds(0);
-        stream.getTracks().forEach((track) => track.stop());
-        mediaStreamRef.current = null;
-        mediaRecorderRef.current = null;
-
-        if (cancelVoiceRef.current) {
-          audioChunksRef.current = [];
-          cancelVoiceRef.current = false;
-          return;
-        }
-
-        const recordedMimeType = recorder.mimeType || mimeType || "audio/webm";
-        const blob = new Blob(audioChunksRef.current, { type: recordedMimeType });
-        audioChunksRef.current = [];
-
-        if (!blob.size) {
-          setMiniPanel("No voice audio was captured. Try recording a little longer.");
-          return;
-        }
-
-        const extension = recordedMimeType.includes("mp4")
-          ? "m4a"
-          : recordedMimeType.includes("ogg")
-            ? "ogg"
-            : recordedMimeType.includes("mpeg")
-              ? "mp3"
-              : "webm";
-        const file = new File([blob], `voice-message-${Date.now()}.${extension}`, { type: recordedMimeType });
-        setUploading(true);
-        try {
-          await onUploadAndSendFile(file, "voice");
-        } catch {
-          setMiniPanel("Voice message could not be sent. Please try again.");
-        } finally {
-          setUploading(false);
-        }
-      };
-
-      recorder.onerror = () => {
-        setMiniPanel("Voice recording failed. Please try again.");
-        cancelVoiceRef.current = true;
-        if (recorder.state !== "inactive") recorder.stop();
-      };
-
-      mediaRecorderRef.current = recorder;
-      recorder.start(500);
-      setRecording(true);
-    } catch {
-      setMiniPanel("Microphone permission is needed to record a voice message.");
+      if (await onUploadAndSendFile(preview.file, "voice")) voice.clearPreview(preview.file);
+    } finally {
+      voiceSubmitting.current = null;
+      if (currentChat.current === preview.chatId) setUploading(false);
     }
   }
 
-  function stopVoiceRecording() {
-    const recorder = mediaRecorderRef.current;
-    if (!recorder || recorder.state === "inactive") return;
+  async function loadMore() {
+    const container = list.current;
+    if (!container || anchor.current) return;
+    const viewport = container.getBoundingClientRect();
+    const first = [...container.querySelectorAll<HTMLElement>("[data-message-id]")]
+      .find((item) => item.getBoundingClientRect().bottom > viewport.top);
+    if (first?.dataset.messageId) anchor.current = { id: first.dataset.messageId, top: first.getBoundingClientRect().top };
+    if (search.searching) await search.loadOlder();
+    else await onLoadOlder();
+    if (anchor.current && !first) anchor.current = null;
+  }
 
+  async function sendCard(content: Record<string, unknown>) {
+    if (!chatId || sendingCardFor.current.has(chatId)) return false;
+    sendingCardFor.current.add(chatId);
     try {
-      recorder.requestData();
-    } catch {
-      // Some browsers throw when no chunk is ready yet.
+      return await onSendStructuredMessage(content) && currentChat.current === chatId;
+    } finally {
+      sendingCardFor.current.delete(chatId);
     }
-    recorder.stop();
   }
 
-  function cancelVoiceRecording() {
-    cancelVoiceRef.current = true;
-    stopVoiceRecording();
-    setRecording(false);
-    setRecordingSeconds(0);
-    mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
-    mediaStreamRef.current = null;
-  }
-
-  function toggleVoiceRecording() {
-    if (recording) {
-      stopVoiceRecording();
-      return;
-    }
-
-    void startVoiceRecording();
-  }
-
-  function submitContact(event: React.FormEvent) {
+  async function submitContact(event: React.FormEvent) {
     event.preventDefault();
     if (!contactForm.name.trim() || !contactForm.phone.trim()) return;
 
-    onSendStructuredMessage({
+    if (!await sendCard({
       kind: "contact",
       name: contactForm.name.trim(),
       phone: contactForm.phone.trim(),
       email: contactForm.email.trim() || undefined
-    });
+    })) return;
     setContactForm({ name: "", phone: "", email: "" });
     setToolPanel(null);
   }
 
-  function submitPoll(event: React.FormEvent) {
+  async function submitPoll(event: React.FormEvent) {
     event.preventDefault();
     const options = pollForm.options.map((option) => option.trim()).filter(Boolean);
     if (!pollForm.question.trim() || options.length < 2) return;
@@ -433,34 +439,33 @@ export function ChatWindow({
       return;
     }
 
-    onSendStructuredMessage({
+    if (!await sendCard({
       kind: "poll",
       question: pollForm.question.trim(),
       options
-    });
+    })) return;
     setPollForm({ question: "", options: ["", ""] });
     setToolPanel(null);
   }
 
-  function submitEvent(event: React.FormEvent) {
+  async function submitEvent(event: React.FormEvent) {
     event.preventDefault();
     if (!eventForm.title.trim() || !eventForm.date) return;
 
-    onSendStructuredMessage({
+    if (!await sendCard({
       kind: "event",
       title: eventForm.title.trim(),
       date: eventForm.date,
       time: eventForm.time || undefined,
       location: eventForm.location.trim() || undefined,
       notes: eventForm.notes.trim() || undefined
-    });
+    })) return;
     setEventForm({ title: "", date: "", time: "", location: "", notes: "" });
     setToolPanel(null);
   }
 
-  function sendSticker(sticker: string) {
-    onSendStructuredMessage({ kind: "sticker", sticker });
-    setToolPanel(null);
+  async function sendSticker(sticker: string) {
+    if (await sendCard({ kind: "sticker", sticker })) setToolPanel(null);
   }
 
   const attachmentOptions = [
@@ -621,6 +626,7 @@ export function ChatWindow({
 
           <input
             value={messageQuery}
+            maxLength={200}
             onChange={(event) => setMessageQuery(event.target.value)}
             className="flex-1 rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm outline-none focus:border-emerald-500 dark:border-zinc-800 dark:bg-zinc-900"
             placeholder="Search in this chat"
@@ -631,6 +637,7 @@ export function ChatWindow({
               setMessageQuery("");
               setSearchOpen(false);
             }}
+            aria-label="Close message search"
             className="rounded-full p-2 hover:bg-zinc-100 dark:hover:bg-zinc-900"
           >
             <X size={18} />
@@ -652,32 +659,41 @@ export function ChatWindow({
 
       {uploading && (
         <div className="mx-2 mt-2 max-w-4xl rounded-2xl border border-emerald-500/20 bg-white px-3 py-2 text-sm font-black text-emerald-600 shadow-sm dark:bg-zinc-900 dark:text-emerald-300 sm:mx-auto sm:mt-3 sm:w-[92%] sm:px-4 sm:py-3">
-          Uploading and sending...
+          Saving attachment…
         </div>
       )}
 
-      {recording && (
+      {voice.recording && (
         <div className="mx-2 mt-2 flex max-w-4xl flex-wrap items-center justify-between gap-2 rounded-2xl border border-red-500/20 bg-red-50 px-3 py-2 text-sm font-black text-red-600 shadow-sm dark:bg-red-950/20 dark:text-red-300 sm:mx-auto sm:mt-3 sm:w-[92%] sm:gap-3 sm:px-4 sm:py-3">
           <span className="flex items-center gap-2">
             <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-red-500" />
-            Recording voice {formatRecordingSeconds(recordingSeconds)}
+            Recording voice {formatRecordingSeconds(voice.seconds)}
           </span>
           <span className="flex items-center gap-2">
             <button
               type="button"
-              onClick={cancelVoiceRecording}
+              onClick={voice.discard}
               className="rounded-full border border-red-500/30 px-3 py-1.5 text-xs hover:bg-red-100 dark:hover:bg-red-950/40"
             >
               Cancel
             </button>
             <button
               type="button"
-              onClick={stopVoiceRecording}
+              onClick={voice.stop}
               className="rounded-full bg-red-500 px-3 py-1.5 text-xs text-white hover:bg-red-600"
             >
-              Stop & send
+              Stop and preview
             </button>
           </span>
+        </div>
+      )}
+
+      {voice.preview && (
+        <div className="mx-2 mt-2 flex flex-wrap items-center gap-2 rounded-2xl border border-emerald-500/20 bg-white px-3 py-2 dark:bg-zinc-900 sm:mx-auto sm:w-[92%] sm:max-w-4xl">
+          <audio controls preload="metadata" src={voice.preview.url} aria-label="Voice message preview" className="max-w-full flex-1" />
+          <button type="button" onClick={voice.discard} disabled={uploading} className="px-2 text-sm font-semibold text-zinc-500">Discard</button>
+          <button type="button" onClick={() => void sendVoiceDraft()} disabled={uploading}
+            className="rounded-full bg-emerald-500 px-3 py-1.5 text-sm font-bold text-white disabled:opacity-60">Send voice note</button>
         </div>
       )}
 
@@ -1040,33 +1056,62 @@ export function ChatWindow({
         </div>
       )}
 
-      <div className="chatty-grid min-h-0 flex-1 overflow-y-auto px-2 py-3 sm:px-4 sm:py-5">
+      <div ref={list} onScroll={(event) => {
+        if (search.searching) return;
+        const container = event.currentTarget;
+        sticky.current = container.scrollHeight - container.clientHeight - container.scrollTop < 100;
+      }} className="chatty-grid min-h-0 flex-1 overflow-y-auto px-2 py-3 sm:px-4 sm:py-5">
         <div className="mx-auto flex max-w-4xl flex-col gap-2 sm:gap-3">
+          {(search.searching ? search.hasOlder : hasOlder) && (
+            <button type="button" onClick={() => void loadMore()} disabled={paginating}
+              className="self-center rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-zinc-600 shadow-sm disabled:opacity-60 dark:bg-zinc-900 dark:text-zinc-200">
+              {paginating ? "Loading…" : search.searching ? "Older results" : "Load older messages"}
+            </button>
+          )}
+          {search.searching && search.error && <p role="status" className="text-center text-sm text-zinc-500">{search.error}</p>}
           {filteredMessages.map((message) => (
-            <MessageBubble
-              key={message.id}
-              message={message}
-              isMine={message.senderId === currentUser.id}
-              currentUserId={currentUser.id}
-              onEdit={onEditMessage}
-              onDelete={onDeleteMessage}
-              onReact={onReactToMessage}
-            />
+            <div key={message.id} data-message-id={message.id}>
+              <MessageBubble
+                message={message}
+                isMine={message.senderId === currentUser.id}
+                currentUserId={currentUser.id}
+                members={selectedChat.members}
+                onEdit={onEditMessage}
+                onDelete={onDeleteMessage}
+                onReact={onReactToMessage}
+              />
+            </div>
           ))}
 
-          {filteredMessages.length === 0 && (
+          {filteredMessages.length === 0 && !(search.searching ? search.error : pendingMessages.length) && (
             <p className="mt-10 text-center text-sm text-zinc-400">
-              No messages found.
+              {search.loading ? "Searching…" : "No messages found."}
             </p>
           )}
 
-          <div ref={messagesEndRef} />
+          {!search.searching && pendingMessages.map((entry) => (
+            <div key={entry.id} data-queued-message={entry.id} className="max-w-[85%] self-end rounded-3xl rounded-br-md bg-emerald-500 px-4 py-2 text-white">
+              <p className="whitespace-pre-wrap break-words text-sm">{queuedLabel(entry)}</p>
+              <div className="mt-1 flex flex-wrap items-center justify-end gap-2 text-xs text-white/90">
+                <span role="status" title={entry.failure}>
+                  {entry.failure ? `Failed · ${entry.failure}` : sendingMessageId === entry.id ? "Sending…" : online ? "Queued" : "Queued offline"}
+                </span>
+                {entry.failure && (
+                  <>
+                    <button type="button" className="font-semibold underline" onClick={() => void onRecoverMessage(entry.id, true)}>Retry</button>
+                    <button type="button" className="underline" onClick={() => void onRecoverMessage(entry.id, false)}>Discard</button>
+                  </>
+                )}
+              </div>
+            </div>
+          ))}
         </div>
       </div>
 
       <footer className="border-t border-zinc-200 bg-white px-2 py-2 dark:border-zinc-800 dark:bg-zinc-950 sm:px-4 sm:py-3">
         <div className="mx-auto flex max-w-4xl items-center gap-1.5 sm:gap-2">
           <input
+            key={`document:${chatId}`}
             ref={documentInputRef}
             type="file"
             className="hidden"
@@ -1076,6 +1121,7 @@ export function ChatWindow({
           />
 
           <input
+            key={`media:${chatId}`}
             ref={mediaInputRef}
             type="file"
             className="hidden"
@@ -1085,6 +1131,7 @@ export function ChatWindow({
           />
 
           <input
+            key={`camera:${chatId}`}
             ref={cameraInputRef}
             type="file"
             className="hidden"
@@ -1094,6 +1141,7 @@ export function ChatWindow({
           />
 
           <input
+            key={`audio:${chatId}`}
             ref={audioInputRef}
             type="file"
             className="hidden"
@@ -1147,7 +1195,7 @@ export function ChatWindow({
             value={text}
             onChange={(event) => onTextChange(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey) {
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
                 onSend();
               }
@@ -1167,14 +1215,14 @@ export function ChatWindow({
             </button>
           ) : (
             <button
-              onClick={toggleVoiceRecording}
-              disabled={uploading}
+              onClick={() => voice.recording ? voice.stop() : void voice.start()}
+              disabled={uploading || voice.starting || !!voice.preview}
               className={`rounded-full p-2.5 text-white shadow-lg transition sm:p-3 ${
-                recording
+                voice.recording
                   ? "bg-red-500 shadow-red-500/25 hover:bg-red-600"
                   : "bg-emerald-500 shadow-emerald-500/25 hover:bg-emerald-600"
               } disabled:cursor-not-allowed disabled:opacity-60`}
-              title={recording ? "Stop and send voice message" : "Record voice message"}
+              title={voice.recording ? "Stop recording and preview" : "Record voice message"}
             >
               <Mic size={20} />
             </button>

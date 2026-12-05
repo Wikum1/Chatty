@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
 import { MessageType, type Prisma } from "@prisma/client";
 import { prisma } from "../prisma.js";
 import { authorizeChatAction, ensureChatMember, withChatLock } from "./chat-access.js";
 import { ApiError } from "../utils/api-error.js";
 import { readStructuredMessage, storedPollOptionCount, validateStructuredMessage } from "../utils/message-input.js";
+import { nextMessageVersion } from "./message-version.js";
 
 export const messageInclude = {
   sender: {
@@ -17,6 +19,7 @@ export const messageInclude = {
   receipts: true,
   attachment: { select: { fileName: true, mimeType: true, size: true } },
   replyTo: {
+    omit: { requestFingerprint: true },
     include: {
       sender: { select: { id: true, name: true } }
     }
@@ -24,10 +27,11 @@ export const messageInclude = {
 } as const;
 
 export function presentMessage(message: Prisma.MessageGetPayload<{ include: typeof messageInclude }>) {
+  const { requestFingerprint: _fingerprint, ...publicMessage } = message;
   const hasAttachment = !message.deletedForEveryone && (message.attachment || message.attachmentUrl);
   const reply = message.replyTo?.chatId === message.chatId ? message.replyTo : null;
   return {
-    ...message,
+    ...publicMessage,
     replyToId: reply?.id ?? null,
     replyTo: reply ? {
       ...reply, attachmentUrl: reply.attachmentUrl && !reply.deletedForEveryone ? `/api/media/messages/${reply.id}` : null
@@ -37,33 +41,38 @@ export function presentMessage(message: Prisma.MessageGetPayload<{ include: type
   };
 }
 
-export async function getChatMessages(chatId: number, userId: number) {
-  return withChatLock(chatId, async (tx) => {
-    await ensureChatMember(chatId, userId, tx);
-    const messages = await tx.message.findMany({
-      where: { chatId },
-      include: messageInclude,
-      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      take: 100
-    });
-    return messages.reverse().map(presentMessage);
-  });
-}
-
-
 export async function createMessage(input: {
   chatId: number;
   senderId: number;
   content: string;
   type?: MessageType;
   attachmentId?: string;
+  clientMessageId?: string;
   replyToId?: number;
 }) {
   const type = input.type || MessageType.TEXT;
   if (type === MessageType.SYSTEM) throw new ApiError(400, "INVALID_MESSAGE", "Invalid message type");
   const card = validateStructuredMessage(input.content, type);
+  const content = card ? JSON.stringify(card) : input.content;
+  const requestFingerprint = input.clientMessageId ? createHash("sha256")
+    .update(JSON.stringify([type, content, input.attachmentId ?? null, input.replyToId ?? null])).digest("hex") : undefined;
 
   return withChatLock(input.chatId, async (tx) => {
+    await ensureChatMember(input.chatId, input.senderId, tx);
+    if (input.clientMessageId) {
+      const existing = await tx.message.findUnique({
+        where: { chatId_senderId_clientMessageId: {
+          chatId: input.chatId, senderId: input.senderId, clientMessageId: input.clientMessageId
+        } },
+        include: messageInclude
+      });
+      if (existing) {
+        if (existing.requestFingerprint !== requestFingerprint) {
+          throw new ApiError(409, "MESSAGE_ID_REUSED", "This send ID already belongs to a different message");
+        }
+        return { message: presentMessage(existing), created: false };
+      }
+    }
     await authorizeChatAction(tx, input.chatId, input.senderId);
     const requiresAttachment =
       type === MessageType.IMAGE ||
@@ -88,13 +97,17 @@ export async function createMessage(input: {
       }
     }
 
+    const syncVersion = await nextMessageVersion(tx, input.chatId);
     const created = await tx.message.create({
       data: {
         chatId: input.chatId,
         senderId: input.senderId,
-        content: card ? JSON.stringify(card) : input.content,
+        content,
         type,
-        replyToId: input.replyToId
+        replyToId: input.replyToId,
+        clientMessageId: input.clientMessageId,
+        requestFingerprint,
+        syncVersion
       }
     });
 
@@ -133,19 +146,18 @@ export async function createMessage(input: {
       }
     });
 
-    await tx.messageReceipt.create({
-      data: {
-        messageId: created.id,
-        userId: input.senderId,
-        deliveredAt: new Date(),
-        seenAt: new Date()
-      }
+    const recipients = await tx.chatMember.findMany({
+      where: { chatId: input.chatId, userId: { not: input.senderId } }, select: { userId: true }
     });
+    if (recipients.length) {
+      await tx.messageReceipt.createMany({ data: recipients.map(({ userId }) => ({ messageId: created.id, userId })) });
+    }
 
-    return presentMessage(await tx.message.findUniqueOrThrow({
+    const message = presentMessage(await tx.message.findUniqueOrThrow({
       where: { id: created.id },
       include: messageInclude
     }));
+    return { message, created: true };
   });
 }
 
@@ -155,30 +167,6 @@ function attachmentTypeFilter(type: MessageType, kind: string | undefined): Pris
   if (kind === "video") return { mimeType: { startsWith: "video/" } };
   const excluded = kind === "document" ? ["image/", "audio/", "video/"] : ["image/", "audio/"];
   return { NOT: excluded.map((prefix) => ({ mimeType: { startsWith: prefix } })) };
-}
-
-export async function markChatSeen(chatId: number, userId: number) {
-  return withChatLock(chatId, async (tx) => {
-    await authorizeChatAction(tx, chatId, userId);
-    const messages = await tx.message.findMany({
-      where: { chatId, senderId: { not: userId } },
-      select: { id: true },
-      orderBy: { createdAt: "desc" },
-      take: 100
-    });
-    await tx.chatMember.update({
-      where: { chatId_userId: { chatId, userId } },
-      data: { unreadCount: 0 }
-    });
-    await Promise.all(messages.map((message) =>
-      tx.messageReceipt.upsert({
-        where: { messageId_userId: { messageId: message.id, userId } },
-        update: { seenAt: new Date(), deliveredAt: new Date() },
-        create: { messageId: message.id, userId, seenAt: new Date(), deliveredAt: new Date() }
-      })
-    ));
-    return { chatId, userId };
-  });
 }
 
 export async function findMessageChat(messageId: number, userId: number) {
@@ -206,9 +194,10 @@ export async function editMessage(messageId: number, userId: number, content: st
       storedPollOptionCount(message.content) || readStructuredMessage(content)) {
       throw new ApiError(409, "MESSAGE_NOT_EDITABLE", "This message cannot be edited");
     }
+    const syncVersion = await nextMessageVersion(tx, message.chatId);
     return presentMessage(await tx.message.update({
       where: { id: messageId },
-      data: { content, isEdited: true, editedAt: new Date() },
+      data: { content, isEdited: true, editedAt: new Date(), syncVersion },
       include: messageInclude
     }));
   });
@@ -218,9 +207,19 @@ export async function deleteMessageForEveryone(messageId: number, userId: number
   return withChatLock(await findMessageChat(messageId, userId), async (tx) => {
     const message = await findOwnedMessage(tx, messageId, userId);
     await ensureChatMember(message.chatId, userId, tx);
+    if (message.deletedForEveryone) {
+      return presentMessage(await tx.message.findUniqueOrThrow({ where: { id: messageId }, include: messageInclude }));
+    }
+    const seen = await tx.messageReceipt.findMany({ where: { messageId, seenAt: { not: null } }, select: { userId: true } });
+    await tx.chatMember.updateMany({
+      where: { chatId: message.chatId, joinedAt: { lte: message.createdAt }, unreadCount: { gt: 0 },
+        userId: { notIn: [userId, ...seen.map((receipt) => receipt.userId)] } },
+      data: { unreadCount: { decrement: 1 } }
+    });
+    const syncVersion = await nextMessageVersion(tx, message.chatId);
     return presentMessage(await tx.message.update({
       where: { id: messageId },
-      data: { content: "", attachmentUrl: null, deletedForEveryone: true },
+      data: { content: "", attachmentUrl: null, deletedForEveryone: true, syncVersion },
       include: messageInclude
     }));
   });

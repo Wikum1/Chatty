@@ -242,6 +242,33 @@ room evictions and logout disconnects across instances.
 Run `npm run test:security` from `backend` after compiling. It uses the same
 dedicated MySQL test schema and frontend dependencies as the attachment suite.
 
+## Messaging reliability
+
+For an existing database, apply the additive messaging update once from
+`backend`, after the security update and before starting the API:
+
+```bash
+npx prisma db execute --schema prisma/schema.prisma --file prisma/updates/20261205_message_reliability.sql
+npx prisma generate
+```
+
+History uses an exclusive message-ID cursor. Reconnection uses a separate
+revision cursor to recover sends, edits, deletions, reactions and receipts.
+Search uses the same membership check as history. On a send retry,
+`clientMessageId` identifies the original send within the account and chat.
+
+One tick means the server accepted the message. Two ticks indicate recipient
+delivery and change color when seen. Group indicators require acknowledgements
+from the original recipients. Seen receipts apply to messages visible in the
+focused conversation.
+
+Drafts and the outgoing queue are stored per account on the current device.
+The queue resumes when connectivity returns, including after a reload when
+the app can load and authenticate again. A recording stays local until the
+user sends it from the preview. Clearing browser storage clears local drafts
+and unsent items. Run `npm run test:messaging` with the dedicated test schema
+for the messaging regression suite.
+
 ## Useful Backend Routes
 
 ```txt
@@ -259,8 +286,11 @@ POST   /api/chats/group
 PATCH  /api/chats/:chatId/pin
 PATCH  /api/chats/:chatId/archive
 GET    /api/messages/:chatId
+GET    /api/messages/:chatId/search
+GET    /api/messages/:chatId/sync
 POST   /api/messages
 POST   /api/messages/:chatId/seen
+POST   /api/messages/:chatId/delivered
 PUT    /api/messages/:messageId
 DELETE /api/messages/:messageId/everyone
 POST   /api/messages/:messageId/reactions

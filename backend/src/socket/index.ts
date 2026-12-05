@@ -4,13 +4,14 @@ import { z } from "zod";
 import { config } from "../config.js";
 import { prisma } from "../prisma.js";
 import { authorizeChatAction, ensureChatMember, withChatLock } from "../services/chat-access.js";
-import { createMessage, deleteMessageForEveryone, editMessage, markChatSeen } from "../services/message.service.js";
+import { createMessage, deleteMessageForEveryone, editMessage } from "../services/message.service.js";
+import { recordReceipts } from "../services/message-receipts.service.js";
 import { ApiError, asApiError } from "../utils/api-error.js";
 import { assertSessionActive, verifyToken, type JwtPayload } from "../utils/jwt.js";
-import { editMessageInput, sendMessageInput } from "../utils/message-input.js";
+import { editMessageInput, receiptInput, sendMessageInput } from "../utils/message-input.js";
 import { requestBudget } from "../utils/rate-limit.js";
 import { entityId } from "../utils/request-input.js";
-import { bindRealtime, chatRoom, emitToUser, publishChat, publishMessage, publishPresence, sessionRoom, userRoom } from "./realtime.js";
+import { bindRealtime, chatRoom, emitToUser, publishChat, publishMessage, publishPresence, publishReceipts, sessionRoom, userRoom } from "./realtime.js";
 
 const chatInput = z.object({ chatId: entityId });
 const messageInput = z.object({ messageId: entityId });
@@ -126,15 +127,20 @@ export function initSocket(server: HttpServer) {
     }
 
     onEvent("send_message", sendMessageInput, async (data) => {
-      const message = await createMessage({ ...data, senderId: userId });
-      await publishMessage(message, "receive_message", userId);
+      const { message, created } = await createMessage({ ...data, senderId: userId });
+      if (created) await publishMessage(message, "receive_message", userId);
       return { message };
     });
 
-    onEvent("mark_seen", chatInput, async ({ chatId }) => {
-      const seen = await markChatSeen(chatId, userId);
-      await publishChat(chatId, [{ event: "message_seen", payload: seen }], { actorId: userId });
+    onEvent("mark_seen", chatInput.extend({ messageIds: receiptInput.shape.messageIds.optional() }), async ({ chatId, messageIds }) => {
+      const seen = await recordReceipts(chatId, userId, messageIds ?? [], true);
+      await publishReceipts(seen);
       return { seen };
+    });
+    onEvent("mark_delivered", chatInput.extend(receiptInput.shape), async ({ chatId, messageIds }) => {
+      const delivered = await recordReceipts(chatId, userId, messageIds, false);
+      await publishReceipts(delivered);
+      return { delivered };
     });
 
     onEvent("edit_message", messageInput.extend(editMessageInput.shape), async ({ messageId, content }) => {

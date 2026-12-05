@@ -2,7 +2,7 @@
 
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { io, Socket } from "socket.io-client";
-import { apiFetch } from "@/lib/api";
+import { ApiRequestError, apiFetch, getToken } from "@/lib/api";
 import { useAuth } from "./AuthContext";
 
 const SOCKET_URL = process.env.NEXT_PUBLIC_SOCKET_URL || "http://localhost:5000";
@@ -21,22 +21,50 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
     if (!token) return;
 
     const nextSocket = io(SOCKET_URL, {
-      auth: { token }
+      auth: { token },
+      autoConnect: false,
+      reconnection: true,
+      reconnectionDelayMax: 10000
     });
-    function checkSession() {
-      void apiFetch("/auth/me").catch(() => {});
+    let timer: ReturnType<typeof setTimeout>;
+    let stopped = false;
+    let delay = 1000;
+    function scheduleRecovery() {
+      if (stopped || nextSocket.active || !navigator.onLine) return;
+      clearTimeout(timer);
+      timer = setTimeout(async () => {
+        if (stopped || getToken() !== token) return;
+        try {
+          await apiFetch("/auth/me", { signal: AbortSignal.timeout(8000) });
+          if (!stopped && getToken() === token) nextSocket.connect();
+        } catch (error) {
+          if (!(error instanceof ApiRequestError) || error.status !== 401) scheduleRecovery();
+        }
+      }, delay);
+      delay = Math.min(delay * 2, 10000);
+    }
+    function handleConnect() {
+      clearTimeout(timer);
+      delay = 1000;
     }
     function handleDisconnect(reason: Socket.DisconnectReason) {
-      if (reason === "io server disconnect") checkSession();
+      if (reason === "io server disconnect") scheduleRecovery();
     }
     nextSocket.on("disconnect", handleDisconnect);
-    nextSocket.on("connect_error", checkSession);
+    nextSocket.on("connect_error", scheduleRecovery);
+    nextSocket.on("connect", handleConnect);
+    window.addEventListener("online", scheduleRecovery);
+    nextSocket.connect();
 
     setSocket(nextSocket);
 
     return () => {
       nextSocket.off("disconnect", handleDisconnect);
-      nextSocket.off("connect_error", checkSession);
+      stopped = true;
+      clearTimeout(timer);
+      window.removeEventListener("online", scheduleRecovery);
+      nextSocket.off("connect_error", scheduleRecovery);
+      nextSocket.off("connect", handleConnect);
       nextSocket.disconnect();
       setSocket(null);
     };

@@ -58,10 +58,15 @@ export const sendMessageInput = z.object({
   content: messageContent,
   type: z.enum(["TEXT", "IMAGE", "AUDIO", "FILE"]).optional(),
   attachmentId: z.string().uuid().optional(),
+  clientMessageId: z.string().uuid().transform((id) => id.toLowerCase()).optional(),
   replyToId: entityId.optional()
 });
 
 export const editMessageInput = z.object({ content: messageContent });
+
+export const receiptInput = z.object({
+  messageIds: z.array(entityId).min(1).max(100)
+});
 
 export function validateStructuredMessage(content: string, type: string) {
   const parsed = readStructuredMessage(content);

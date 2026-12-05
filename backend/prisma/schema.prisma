@@ -54,6 +54,7 @@ model Chat {
   imageUrl        String?
   createdById     Int?
   latestMessageId Int?
+  syncVersion     Int      @default(0)
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
@@ -89,6 +90,9 @@ model Message {
   senderId           Int
   type               MessageType @default(TEXT)
   content            String      @db.Text
+  clientMessageId    String?     @db.Char(36)
+  requestFingerprint String?     @db.Char(64)
+  syncVersion        Int         @default(0)
   attachmentUrl      String?
   replyToId          Int?
   isEdited           Boolean     @default(false)
@@ -106,6 +110,9 @@ model Message {
   latestForChats Chat[]           @relation("LatestMessage")
 
   @@index([chatId, createdAt])
+  @@index([chatId, id])
+  @@index([chatId, syncVersion, id])
+  @@unique([chatId, senderId, clientMessageId])
   @@index([senderId])
   @@index([replyToId])
 }

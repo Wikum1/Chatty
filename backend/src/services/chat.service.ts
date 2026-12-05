@@ -21,6 +21,7 @@ export const chatInclude = {
     }
   },
   latestMessage: {
+    omit: { requestFingerprint: true },
     include: {
       sender: {
         select: { id: true, name: true, avatarUrl: true }

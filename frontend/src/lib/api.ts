@@ -1,6 +1,12 @@
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000/api";
 export const sessionEndedEvent = "chatty:session-ended";
 
+export class ApiRequestError extends Error {
+  constructor(message: string, readonly status: number, readonly code?: string, readonly retryAfter?: number) {
+    super(message);
+  }
+}
+
 export function getToken() {
   if (typeof window === "undefined") return null;
   return localStorage.getItem("chatty_token");
@@ -28,7 +34,8 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
 
   if (!response.ok) {
     if (response.status === 401 && data.code === "INVALID_SESSION") notifyInvalidSession(token);
-    throw new Error(data.message || "Request failed");
+    throw new ApiRequestError(data.message || "Request failed", response.status, data.code,
+      Number(response.headers.get("Retry-After")) || undefined);
   }
 
   return data as T;
@@ -67,12 +74,13 @@ export async function updateMediaSession(token: string, method: "POST" | "DELETE
   }
 }
 
-export async function uploadChatFile(file: File, kind: UploadKind) {
+export async function uploadChatFile(file: File, kind: UploadKind, signal?: AbortSignal) {
   if (file.size > 50 * 1024 * 1024) throw new Error("File must be 50MB or smaller");
   const dataUrl = await fileToDataUrl(file);
 
   return apiFetch<{ file: UploadedFile }>("/uploads", {
     method: "POST",
+    signal,
     body: JSON.stringify({
       dataUrl,
       fileName: file.name,
