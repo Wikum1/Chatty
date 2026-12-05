@@ -57,6 +57,7 @@ export function ChatLayout() {
   const messagesReloadTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadChatsPromiseRef = useRef<Promise<void> | null>(null);
   const messagesRequestRef = useRef(0);
+  const viewedChatRef = useRef<number | undefined>(undefined);
   const selectedChatId = selectedChat?.id;
 
   useEffect(() => {
@@ -120,6 +121,7 @@ export function ChatLayout() {
     }
 
     messagesRequestRef.current += 1;
+    viewedChatRef.current = chat.id;
     setSelectedChat(chat);
     setMessages([]);
     setTypingText("");
@@ -430,91 +432,53 @@ export function ChatLayout() {
     }, 700);
   }
 
-  function sendSocketMessage(payload: { content: string; type?: Message["type"]; attachmentUrl?: string }) {
+  async function sendSocketMessage(payload: { content: string; type?: Message["type"]; attachmentId?: string }) {
     if (!socket || !selectedChat || !payload.content.trim()) return;
-
-    socket.emit("stop_typing", { chatId: selectedChat.id });
-
-    socket.emit(
-      "send_message",
-      { chatId: selectedChat.id, content: payload.content.trim(), type: payload.type || "TEXT", attachmentUrl: payload.attachmentUrl },
-      (response: { ok: boolean; message?: Message; messageText?: string }) => {
-        if (!response.ok || !response.message) {
-          setError(response.messageText || "Message could not be sent");
-          return;
-        }
-        setMessages((current) => {
-          if (current.some((item) => item.id === response.message!.id)) return current;
-          return [...current, response.message!];
-        });
+    const chatId = selectedChat.id;
+    socket.emit("stop_typing", { chatId });
+    try {
+      const response: { ok: boolean; message?: Message; messageText?: string } = await socket.timeout(10000)
+        .emitWithAck("send_message", { chatId, content: payload.content.trim(), type: payload.type || "TEXT", attachmentId: payload.attachmentId });
+      if (!response.ok || !response.message) {
+        setError(response.messageText || "Message could not be sent");
+        return;
       }
-    );
+      const message = response.message;
+      setMessages((current) => viewedChatRef.current === chatId && !current.some((item) => item.id === message.id)
+        ? [...current, message]
+        : current);
+    } catch {
+      setError("Message delivery could not be confirmed");
+    }
   }
 
   function sendMessage() {
     if (!messageText.trim()) return;
     const content = messageText.trim();
     setMessageText("");
-    sendSocketMessage({ content, type: "TEXT" });
+    void sendSocketMessage({ content, type: "TEXT" });
   }
 
   async function uploadAndSendFile(file: File, kind: UploadKind) {
+    if (!selectedChat || !socket) {
+      setError("Open a chat and connect before sending an attachment");
+      return;
+    }
     try {
-      const response = await uploadChatFile(file, kind);
-      const uploaded = response.file;
-      const mimeType = uploaded.mimeType || file.type;
-
-      if (mimeType.startsWith("image/")) {
-        sendSocketMessage({
-          content: uploaded.fileName || "Image",
-          type: "IMAGE",
-          attachmentUrl: uploaded.url
-        });
-        return;
-      }
-
-      if (mimeType.startsWith("audio/")) {
-        sendSocketMessage({
-          content: kind === "voice" ? "Voice message" : uploaded.fileName || "Audio",
-          type: "AUDIO",
-          attachmentUrl: uploaded.url
-        });
-        return;
-      }
-
-      if (mimeType.startsWith("video/")) {
-        sendSocketMessage({
-          content: JSON.stringify({
-            kind: "video",
-            title: uploaded.fileName || "Video",
-            fileName: uploaded.fileName,
-            mimeType,
-            size: uploaded.size
-          }),
-          type: "FILE",
-          attachmentUrl: uploaded.url
-        });
-        return;
-      }
-
-      sendSocketMessage({
-        content: JSON.stringify({
-          kind: "document",
-          title: uploaded.fileName || "Document",
-          fileName: uploaded.fileName,
-          mimeType,
-          size: uploaded.size
-        }),
-        type: "FILE",
-        attachmentUrl: uploaded.url
-      });
+      const { file: { id, fileName, mimeType, size } } = await uploadChatFile(file, kind);
+      const type = mimeType.startsWith("image/") ? "IMAGE" : mimeType.startsWith("audio/") ? "AUDIO" : "FILE";
+      const content = type === "FILE" ? JSON.stringify({
+        kind: mimeType.startsWith("video/") ? "video" : "document",
+        title: fileName, fileName, mimeType, size
+      }) : kind === "voice" ? "Voice message" : fileName;
+      await sendSocketMessage({ content, type, attachmentId: id });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Upload failed");
     }
   }
 
   function sendStructuredMessage(content: Record<string, unknown>) {
-    sendSocketMessage({ content: JSON.stringify(content), type: "TEXT" });
+    void sendSocketMessage({ content: JSON.stringify(content), type: "TEXT" });
   }
 
   function editMessage(messageId: number, content: string) {
@@ -567,7 +531,10 @@ export function ChatLayout() {
       method: "PATCH",
       body: JSON.stringify({ isArchived: !myMember?.isArchived })
     });
-    if (selectedChat?.id === chat.id) setSelectedChat(null);
+    if (selectedChat?.id === chat.id) {
+      viewedChatRef.current = undefined;
+      setSelectedChat(null);
+    }
     await loadChats();
   }
 
@@ -788,7 +755,9 @@ export function ChatLayout() {
             onTogglePin={togglePin}
             onToggleArchive={toggleArchive}
             onUpdateProfile={updateProfile}
-            onLogout={logout}
+            onLogout={() => {
+              void logout().catch(() => setError("Could not sign out. Please try again."));
+            }}
           />
         </div>
         <ChatWindow
@@ -808,6 +777,7 @@ export function ChatLayout() {
           onToggleArchive={selectedChat ? () => toggleArchive(selectedChat) : undefined}
           onBlockUser={blockSelectedUser}
           onBackToChats={() => {
+            viewedChatRef.current = undefined;
             setSelectedChat(null);
             setMessages([]);
           }}

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import jwt from "jsonwebtoken";
 import type { SignOptions } from "jsonwebtoken";
 import { config } from "../config.js";
@@ -5,11 +6,13 @@ import { config } from "../config.js";
 export type JwtPayload = {
   userId: number;
   email: string;
+  exp?: number;
 };
 
 export function signToken(payload: JwtPayload) {
   const options: SignOptions = {
-    expiresIn: config.jwtExpiresIn as SignOptions["expiresIn"]
+    expiresIn: config.jwtExpiresIn as SignOptions["expiresIn"],
+    jwtid: randomUUID()
   };
 
   return jwt.sign(payload, config.jwtSecret, {

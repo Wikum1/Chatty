@@ -176,6 +176,46 @@ http://localhost:3000
 5. Send messages.
 6. Check real-time messages and online status.
 
+## Private chat attachments
+
+Uploads return an attachment ID. The message send operation links the ID to a
+single message. The browser requests files from the frontend's
+`/api/media/messages/:messageId` route, which streams bytes from Express after
+it checks the viewer's current membership. Document responses download as files,
+and audio and video support byte-range requests.
+
+Set the backend's `CLIENT_URL` to the frontend origin. Use an HTTPS origin in
+deployed environments. Loopback HTTP is supported for local development. Set
+`CHATTY_API_URL` on the Next.js server if it uses a different upstream from
+`NEXT_PUBLIC_API_URL`. Both API base URLs include `/api`. The media session
+lasts at most five minutes, renews while the user is signed in, and is revoked
+on logout. The current session store is local to the Express process. Deploy
+one Express instance for media, or provide a shared session store before
+distributing requests across instances.
+
+The upload limit is 50 MiB. The API checks file signatures or container
+structure, plus the upload category. Unverified historical files are retained
+and cannot be served through a message without reliable ownership evidence.
+`CHATTY_UPLOAD_DIR` defaults to `uploads` under the backend working directory.
+Keep this directory outside any public web server directory.
+
+To review cleanup candidates after building the backend, run:
+
+```bash
+npm run attachments:cleanup -- --dry-run
+```
+
+The default is a dry run. An operator can pass `--apply` after approving the
+reported scope. The command covers expired unclaimed uploads and attachments
+of deleted messages. It preserves ambiguous legacy references and can be
+rerun after a failed or interrupted cleanup.
+
+Run the attachment regression suite with `npm run test:attachments` from
+`backend` after building. Set `CHATTY_TEST_DATABASE_URL` to an initialized,
+dedicated MySQL schema named `chatty_attachment_test_*`. The suite uses
+synthetic data and its own temporary upload directory. Install the frontend
+dependencies first so the suite can verify messages through Socket.IO.
+
 ## Useful Backend Routes
 
 ```txt
@@ -197,6 +237,10 @@ POST   /api/messages/:chatId/seen
 PUT    /api/messages/:messageId
 DELETE /api/messages/:messageId/everyone
 POST   /api/messages/:messageId/reactions
+POST   /api/uploads
+POST   /api/media/session
+DELETE /api/media/session
+GET    /api/media/messages/:messageId
 ```
 
 ## Socket.IO Events

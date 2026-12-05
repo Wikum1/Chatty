@@ -43,6 +43,7 @@ export type Message = {
   type: "TEXT" | "IMAGE" | "AUDIO" | "FILE" | "SYSTEM";
   content: string;
   attachmentUrl?: string | null;
+  attachment?: { fileName: string; mimeType: string; size: number } | null;
   replyToId?: number | null;
   isEdited: boolean;
   deletedForEveryone: boolean;

@@ -29,8 +29,7 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
 export type UploadKind = "document" | "media" | "camera" | "audio" | "voice";
 
 export type UploadedFile = {
-  url: string;
-  path: string;
+  id: string;
   fileName: string;
   mimeType: string;
   size: number;
@@ -46,7 +45,21 @@ function fileToDataUrl(file: File | Blob) {
   });
 }
 
+export async function updateMediaSession(token: string, method: "POST" | "DELETE", signal?: AbortSignal) {
+  const response = await fetch("/api/media/session", {
+    method,
+    headers: { Authorization: `Bearer ${token}`, "X-Chatty-Media": "1" },
+    credentials: "same-origin",
+    cache: "no-store",
+    signal
+  });
+  if (!response.ok && !(method === "DELETE" && response.status === 401)) {
+    throw new Error("Could not update the media session");
+  }
+}
+
 export async function uploadChatFile(file: File, kind: UploadKind) {
+  if (file.size > 50 * 1024 * 1024) throw new Error("File must be 50MB or smaller");
   const dataUrl = await fileToDataUrl(file);
 
   return apiFetch<{ file: UploadedFile }>("/uploads", {

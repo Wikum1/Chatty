@@ -1,5 +1,6 @@
 import { format } from "date-fns";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
+import { useAuth } from "@/contexts/AuthContext";
 import {
   BarChart3,
   CalendarDays,
@@ -83,6 +84,14 @@ export function MessageBubble({
   onReact: (messageId: number, emoji: string) => void;
 }) {
   const structured = useMemo(() => parseStructuredContent(message.content), [message.content]);
+  const { mediaReady } = useAuth();
+  const [failedAttachment, setFailedAttachment] = useState<string | null>(null);
+  const attachmentKind = structured?.kind === "video" || structured?.kind === "document" ? structured : null;
+  const attachmentUrl = message.attachment || message.attachmentUrl ? `/api/media/messages/${message.id}` : null;
+  const attachmentName = message.attachment?.fileName || attachmentKind?.fileName || "Document";
+  const attachmentSize = message.attachment?.size ?? attachmentKind?.size;
+  const video = message.attachment ? message.attachment.mimeType.startsWith("video/") : attachmentKind?.kind === "video";
+  const visibleAttachment = mediaReady && attachmentUrl && failedAttachment !== attachmentUrl ? attachmentUrl : null;
   const { pollVotes, myPollVote, groupedReactions, pollCounts } = useMemo(() => {
     const reactions = message.reactions || [];
     const votes = reactions.filter((reaction) => reaction.emoji.startsWith("poll:"));
@@ -146,26 +155,29 @@ export function MessageBubble({
             <p className="text-sm italic opacity-70">This message was deleted</p>
           ) : (
             <>
-              {message.type === "IMAGE" && message.attachmentUrl && (
-                <img src={message.attachmentUrl} alt="Chat image" className="mb-2 max-h-72 rounded-2xl object-cover" />
+              {attachmentUrl && !visibleAttachment && (
+                <p className="mb-2 text-sm opacity-80">{mediaReady ? "Attachment unavailable" : "Connecting to attachments…"}</p>
               )}
 
-              {message.type === "AUDIO" && message.attachmentUrl && (
-                <audio controls className="mb-2 max-w-full">
-                  <source src={message.attachmentUrl} />
-                </audio>
+              {message.type === "IMAGE" && visibleAttachment && (
+                <img src={visibleAttachment} alt="Chat image" className="mb-2 max-h-72 rounded-2xl object-cover"
+                  onError={() => setFailedAttachment(visibleAttachment)} />
               )}
 
-              {message.type === "FILE" && message.attachmentUrl && structured?.kind === "video" && (
-                <video controls className="mb-2 max-h-80 max-w-full rounded-2xl">
-                  <source src={message.attachmentUrl} />
-                </video>
+              {message.type === "AUDIO" && visibleAttachment && (
+                <audio src={visibleAttachment} controls preload="metadata" className="mb-2 max-w-full"
+                  onError={() => setFailedAttachment(visibleAttachment)} />
               )}
 
-              {message.type === "FILE" && message.attachmentUrl && structured?.kind === "document" && (
+              {message.type === "FILE" && visibleAttachment && video && (
+                <video src={visibleAttachment} controls preload="metadata" className="mb-2 max-h-80 max-w-full rounded-2xl"
+                  onError={() => setFailedAttachment(visibleAttachment)} />
+              )}
+
+              {message.type === "FILE" && visibleAttachment && !video && (
                 <a
-                  href={message.attachmentUrl}
-                  target="_blank"
+                  href={visibleAttachment}
+                  download={attachmentName}
                   rel="noreferrer"
                   className={`mb-2 flex items-center gap-3 rounded-2xl p-3 text-sm font-bold ${
                     isMine ? "bg-white/15 text-white" : "bg-zinc-100 text-zinc-900 dark:bg-zinc-800 dark:text-zinc-50"
@@ -173,8 +185,8 @@ export function MessageBubble({
                 >
                   <FileText size={24} />
                   <span className="min-w-0">
-                    <span className="block truncate">{structured.fileName}</span>
-                    <span className="block text-xs opacity-70">{formatBytes(structured.size) || "Document"}</span>
+                    <span className="block truncate">{attachmentName}</span>
+                    <span className="block text-xs opacity-70">{formatBytes(attachmentSize) || "Document"}</span>
                   </span>
                 </a>
               )}

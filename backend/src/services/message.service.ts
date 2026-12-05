@@ -1,4 +1,4 @@
-import { ChatType, MessageType } from "@prisma/client";
+import { ChatType, MessageType, type Prisma } from "@prisma/client";
 import { prisma } from "../prisma.js";
 import { ensureChatMember } from "./chat.service.js";
 
@@ -13,13 +13,24 @@ export const messageInclude = {
   },
   reactions: true,
   receipts: true,
+  attachment: { select: { fileName: true, mimeType: true, size: true } },
   replyTo: {
     include: {
       sender: { select: { id: true, name: true } }
     }
   }
-};
+} as const;
 
+export class AttachmentUnavailableError extends Error {}
+
+function presentMessage(message: Prisma.MessageGetPayload<{ include: typeof messageInclude }>) {
+  const hasAttachment = !message.deletedForEveryone && (message.attachment || message.attachmentUrl);
+  return {
+    ...message,
+    attachment: hasAttachment ? message.attachment : null,
+    attachmentUrl: hasAttachment ? `/api/media/messages/${message.id}` : null
+  };
+}
 
 export async function getChatMessages(chatId: number, userId: number) {
   await ensureChatMember(chatId, userId);
@@ -34,7 +45,7 @@ export async function getChatMessages(chatId: number, userId: number) {
     take: 100
   });
 
-  return messages.reverse();
+  return messages.reverse().map(presentMessage);
 }
 
 
@@ -84,7 +95,7 @@ export async function createMessage(input: {
       type === MessageType.FILE;
 
     if (requiresAttachment !== Boolean(input.attachmentId)) {
-      throw new Error("Invalid attachment for message type");
+      throw new AttachmentUnavailableError("Invalid attachment for message type");
     }
 
     if (input.replyToId !== undefined) {
@@ -107,9 +118,6 @@ export async function createMessage(input: {
         senderId: input.senderId,
         content: input.content,
         type,
-        attachmentUrl: input.attachmentId
-          ? `/api/uploads/${input.attachmentId}`
-          : null,
         replyToId: input.replyToId
       }
     });
@@ -120,7 +128,11 @@ export async function createMessage(input: {
           id: input.attachmentId,
           uploaderId: input.senderId,
           messageId: null,
-          expiresAt: { gt: new Date() }
+          expiresAt: { gt: new Date() },
+          ...(type === MessageType.IMAGE ? { mimeType: { startsWith: "image/" } } :
+            type === MessageType.AUDIO ? { mimeType: { startsWith: "audio/" } } : {
+              NOT: [{ mimeType: { startsWith: "image/" } }, { mimeType: { startsWith: "audio/" } }]
+            })
         },
         data: {
           messageId: created.id,
@@ -129,7 +141,7 @@ export async function createMessage(input: {
       });
 
       if (result.count !== 1) {
-        throw new Error("Invalid or unavailable attachment");
+        throw new AttachmentUnavailableError("Invalid or unavailable attachment");
       }
     }
 
@@ -157,10 +169,10 @@ export async function createMessage(input: {
       }
     });
 
-    return tx.message.findUniqueOrThrow({
+    return presentMessage(await tx.message.findUniqueOrThrow({
       where: { id: created.id },
       include: messageInclude
-    });
+    }));
   });
 }
 
@@ -199,11 +211,11 @@ export async function editMessage(messageId: number, userId: number, content: st
     throw new Error("Message not found or not owned by you");
   }
 
-  return prisma.message.update({
+  return presentMessage(await prisma.message.update({
     where: { id: messageId },
     data: { content, isEdited: true, editedAt: new Date() },
     include: messageInclude
-  });
+  }));
 }
 
 export async function deleteMessageForEveryone(messageId: number, userId: number) {
@@ -213,9 +225,9 @@ export async function deleteMessageForEveryone(messageId: number, userId: number
     throw new Error("Message not found or not owned by you");
   }
 
-  return prisma.message.update({
+  return presentMessage(await prisma.message.update({
     where: { id: messageId },
     data: { content: "", attachmentUrl: null, deletedForEveryone: true },
     include: messageInclude
-  });
+  }));
 }

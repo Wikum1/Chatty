@@ -2,16 +2,17 @@
 
 import { useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, updateMediaSession } from "@/lib/api";
 import type { User } from "@/lib/types";
 
 type AuthContextValue = {
   user: User | null;
   token: string | null;
   isLoading: boolean;
+  mediaReady: boolean;
   login: (email: string, password: string) => Promise<void>;
   register: (name: string, email: string, password: string) => Promise<void>;
-  logout: () => void;
+  logout: () => Promise<void>;
   setUser: (user: User) => void;
 };
 
@@ -22,6 +23,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [mediaToken, setMediaToken] = useState<string | null>(null);
+  const userId = user?.id;
 
   useEffect(() => {
     const savedToken = localStorage.getItem("chatty_token");
@@ -39,6 +42,54 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       })
       .finally(() => setIsLoading(false));
   }, []);
+
+  useEffect(() => {
+    function handleAuthChange(event: StorageEvent) {
+      if ((event.key === "chatty_token" || event.key === null) && localStorage.getItem("chatty_token") !== token) {
+        setToken(null);
+        setUser(null);
+      }
+    }
+    window.addEventListener("storage", handleAuthChange);
+    return () => window.removeEventListener("storage", handleAuthChange);
+  }, [token]);
+
+  useEffect(() => {
+    if (!userId || !token) return;
+    const controller = new AbortController();
+    let pending = false;
+    let timer: ReturnType<typeof setTimeout>;
+
+    async function refresh() {
+      if (pending || controller.signal.aborted || !token) return;
+      clearTimeout(timer);
+      pending = true;
+      let delay = 3 * 60 * 1000;
+      try {
+        await updateMediaSession(token, "POST", controller.signal);
+        if (!controller.signal.aborted) setMediaToken(token);
+      } catch {
+        if (!controller.signal.aborted) setMediaToken(null);
+        delay = 10000;
+      } finally {
+        pending = false;
+        if (!controller.signal.aborted) timer = setTimeout(refresh, delay);
+      }
+    }
+
+    function refreshWhenVisible() {
+      if (document.visibilityState === "visible") void refresh();
+    }
+    void refresh();
+    window.addEventListener("online", refreshWhenVisible);
+    document.addEventListener("visibilitychange", refreshWhenVisible);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      window.removeEventListener("online", refreshWhenVisible);
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
+    };
+  }, [userId, token]);
 
   const login = useCallback(async (email: string, password: string) => {
     const data = await apiFetch<{ user: User; token: string }>("/auth/login", {
@@ -64,16 +115,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     router.push("/chat");
   }, [router]);
 
-  const logout = useCallback(() => {
+  const logout = useCallback(async () => {
+    if (token) await updateMediaSession(token, "DELETE");
     localStorage.removeItem("chatty_token");
     setToken(null);
     setUser(null);
+    setMediaToken(null);
     router.push("/login");
-  }, [router]);
+  }, [router, token]);
 
+  const mediaReady = Boolean(userId && token && mediaToken === token);
   const value = useMemo(
-    () => ({ user, token, isLoading, login, register, logout, setUser }),
-    [user, token, isLoading, login, register, logout]
+    () => ({ user, token, isLoading, mediaReady, login, register, logout, setUser }),
+    [user, token, isLoading, mediaReady, login, register, logout]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -1,196 +1,65 @@
-
-import crypto from "crypto";
-import fs from "fs/promises";
-import path from "path";
+import { unlink } from "node:fs/promises";
 import type { Request, Response } from "express";
 import { z } from "zod";
 import { prisma } from "../prisma.js";
+import { baseMimeType, getAttachmentFormat } from "../services/attachment-format.js";
+import { maxAttachmentBytes, storeValidatedFile } from "../services/attachment-storage.js";
 
 const uploadSchema = z.object({
   dataUrl: z.string().min(1),
-  fileName: z.string().min(1).max(180),
+  fileName: z.string().trim().min(1).max(180).regex(/^[^\x00-\x1f\x7f\/\\]+$/),
   mimeType: z.string().min(1).max(120),
   kind: z.enum(["document", "media", "camera", "audio", "voice"])
 });
 
-const allowedMimePrefixes = ["image/", "video/", "audio/"];
-
-const allowedDocumentMimes = new Set([
-  "application/pdf",
-  "application/msword",
-  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  "application/vnd.ms-powerpoint",
-  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-  "application/vnd.ms-excel",
-  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  "text/plain"
-]);
-
-const allowedDocumentExtensions = new Set([
-  ".pdf", ".doc", ".docx", ".ppt",
-  ".pptx", ".xls", ".xlsx", ".txt"
-]);
-
-function baseMimeType(mimeType: string) {
-  return mimeType.split(";")[0].trim().toLowerCase();
-}
-
-function extensionFor(fileName: string, mimeType: string) {
-  const mime = baseMimeType(mimeType);
-
-  const extensions: Record<string, string> = {
-    "image/jpeg": ".jpg",
-    "image/png": ".png",
-    "image/webp": ".webp",
-    "image/gif": ".gif",
-    "video/mp4": ".mp4",
-    "video/webm": ".webm",
-    "audio/webm": ".webm",
-    "audio/ogg": ".ogg",
-    "audio/mp4": ".m4a",
-    "audio/mpeg": ".mp3",
-    "audio/wav": ".wav",
-    "application/pdf": ".pdf",
-    "application/msword": ".doc",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
-    "application/vnd.ms-powerpoint": ".ppt",
-    "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
-    "application/vnd.ms-excel": ".xls",
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
-    "text/plain": ".txt"
-  };
-
-  if (extensions[mime]) return extensions[mime];
-
-  const ext = path.extname(fileName).toLowerCase();
-
-  if (
-    mime === "application/octet-stream" &&
-    allowedDocumentExtensions.has(ext)
-  ) {
-    return ext;
-  }
-
-  return ".bin";
-}
-
-function isAllowedMime(
-  mimeType: string,
-  fileName: string,
-  kind: string
-) {
-  const ext = path.extname(fileName).toLowerCase();
-  const mime = baseMimeType(mimeType);
-
-  if (mime === "image/svg+xml") return false;
-
-  return (
-    allowedDocumentMimes.has(mime) ||
-    (
-      kind === "document" &&
-      mime === "application/octet-stream" &&
-      allowedDocumentExtensions.has(ext)
-    ) ||
-    allowedMimePrefixes.some((prefix) =>
-      mime.startsWith(prefix)
-    )
-  );
+function allowsKind(kind: z.infer<typeof uploadSchema>["kind"], mimeType: string) {
+  if (kind === "voice" || kind === "audio") return mimeType.startsWith("audio/");
+  if (kind === "media" || kind === "camera") return /^(image|video)\//.test(mimeType);
+  return !/^(image|video|audio)\//.test(mimeType);
 }
 
 export async function uploadFile(req: Request, res: Response) {
-  const uploaderId = req.user?.userId;
+  const data = uploadSchema.safeParse(req.body);
+  if (!data.success) return res.status(400).json({ message: "Invalid attachment upload" });
+  const { dataUrl, fileName, mimeType, kind } = data.data;
 
-  if (!uploaderId) {
-    return res.status(401).json({
-      message: "Unauthorized"
-    });
+  const separator = dataUrl.indexOf(",");
+  if (separator <= 5 || separator > 150 || !dataUrl.startsWith("data:") ||
+    !dataUrl.slice(5, separator).toLowerCase().endsWith(";base64") ||
+    baseMimeType(dataUrl.slice(5, separator)) !== baseMimeType(mimeType)) {
+    return res.status(400).json({ message: "Invalid file data" });
+  }
+  const encoded = dataUrl.slice(separator + 1);
+  const padding = encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0;
+  if (encoded.length / 4 * 3 - padding > maxAttachmentBytes) {
+    return res.status(413).json({ message: "File must be 50MB or smaller" });
+  }
+  if (!encoded.length || encoded.length % 4 !== 0 || /[^A-Za-z0-9+/]/.test(encoded.slice(0, encoded.length - padding))) {
+    return res.status(400).json({ message: "Invalid file data" });
   }
 
-  const data = uploadSchema.parse(req.body);
-
-  if (!isAllowedMime(data.mimeType, data.fileName, data.kind)) {
-    return res.status(400).json({
-      message: "Unsupported file type"
-    });
+  const buffer = Buffer.from(encoded, "base64");
+  const format = getAttachmentFormat(buffer, mimeType, fileName);
+  if (!format || !allowsKind(kind, format.mimeType)) {
+    return res.status(415).json({ message: "Unsupported file type or file contents do not match" });
   }
 
-  const match = data.dataUrl.match(/^data:([^,]+),(.+)$/);
-  const dataUrlMime = match?.[1] || "";
-
-  if (!match || !dataUrlMime.toLowerCase().includes(";base64")) {
-    return res.status(400).json({
-      message: "Invalid file data"
-    });
-  }
-
-  if (baseMimeType(dataUrlMime) !== baseMimeType(data.mimeType)) {
-    return res.status(400).json({
-      message: "Invalid file data"
-    });
-  }
-
-  const buffer = Buffer.from(match[2], "base64");
-
-  if (!buffer.length) {
-    return res.status(400).json({
-      message: "Empty file"
-    });
-  }
-
-  const maxBytes = 50 * 1024 * 1024;
-
-  if (buffer.length > maxBytes) {
-    return res.status(413).json({
-      message: "File must be 50MB or smaller"
-    });
-  }
-
-  const dateFolder = new Date().toISOString().slice(0, 10);
-
-  const uploadDir = path.resolve(
-    process.cwd(),
-    "uploads",
-    dateFolder
-  );
-
-  await fs.mkdir(uploadDir, { recursive: true });
-
-  const storedName =
-    `${Date.now()}-${crypto.randomUUID()}` +
-    extensionFor(data.fileName, data.mimeType);
-
-  const storedPath = path.join(uploadDir, storedName);
-
-  await fs.writeFile(storedPath, buffer, { flag: "wx" });
-
-  const urlPath = `/uploads/${dateFolder}/${storedName}`;
-
+  const file = await storeValidatedFile(buffer, format.extension);
   const attachment = await prisma.attachment.create({
     data: {
-      uploaderId,
-      storedPath: `${dateFolder}/${storedName}`,
-      fileName: data.fileName,
-      mimeType: baseMimeType(data.mimeType),
+      uploaderId: req.user!.userId,
+      storedPath: file.storedPath,
+      fileName,
+      mimeType: format.mimeType,
       size: buffer.length,
-      kind: data.kind,
-      expiresAt: new Date(
-        Date.now() + 24 * 60 * 60 * 1000
-      )
-    }
+      kind,
+      expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000)
+    },
+    select: { id: true, fileName: true, mimeType: true, size: true, kind: true }
   }).catch(async (error) => {
-    await fs.unlink(storedPath).catch(() => {});
+    await unlink(file.filename).catch(() => {});
     throw error;
   });
 
-  return res.status(201).json({
-    file: {
-      id: attachment.id,
-      url: `${req.protocol}://${req.get("host")}${urlPath}`,
-      path: urlPath,
-      fileName: attachment.fileName,
-      mimeType: attachment.mimeType,
-      size: attachment.size,
-      kind: attachment.kind
-    }
-  });
+  return res.status(201).json({ file: attachment });
 }
