@@ -1,10 +1,21 @@
 import { createHash } from "node:crypto";
-import { MessageType, type Prisma } from "@prisma/client";
+import { MessageType, type Message, type Prisma } from "@prisma/client";
 import { prisma } from "../prisma.js";
 import { authorizeChatAction, ensureChatMember, withChatLock } from "./chat-access.js";
 import { ApiError } from "../utils/api-error.js";
 import { readStructuredMessage, storedPollOptionCount, validateStructuredMessage } from "../utils/message-input.js";
 import { nextMessageVersion } from "./message-version.js";
+import { publicPresence } from "./profile-visibility.js";
+
+const mediaInfo = { select: { fileName: true, mimeType: true, size: true } } as const;
+
+export function visibleMessages(now = new Date()): Prisma.MessageWhereInput {
+  return { deletedForEveryone: false, OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] };
+}
+
+export function isMessageGone(message: Pick<Message, "deletedForEveryone" | "expiresAt">) {
+  return message.deletedForEveryone || (message.expiresAt !== null && message.expiresAt.getTime() <= Date.now());
+}
 
 export const messageInclude = {
   sender: {
@@ -12,14 +23,16 @@ export const messageInclude = {
       id: true,
       name: true,
       avatarUrl: true,
-      isOnline: true
+      isOnline: true,
+      showOnline: true
     }
   },
   reactions: true,
-  receipts: true,
-  attachment: { select: { fileName: true, mimeType: true, size: true } },
+  receipts: { select: { id: true, messageId: true, userId: true, deliveredAt: true, seenAt: true } },
+  attachment: mediaInfo,
+  sharedAttachment: mediaInfo,
   replyTo: {
-    omit: { requestFingerprint: true },
+    omit: { requestFingerprint: true, sharedAttachmentId: true },
     include: {
       sender: { select: { id: true, name: true } }
     }
@@ -27,16 +40,23 @@ export const messageInclude = {
 } as const;
 
 export function presentMessage(message: Prisma.MessageGetPayload<{ include: typeof messageInclude }>) {
-  const { requestFingerprint: _fingerprint, ...publicMessage } = message;
-  const hasAttachment = !message.deletedForEveryone && (message.attachment || message.attachmentUrl);
-  const reply = message.replyTo?.chatId === message.chatId ? message.replyTo : null;
+  const { requestFingerprint: _fingerprint, sharedAttachmentId: _attachmentId, sharedAttachment, ...publicMessage } = message;
+  const gone = isMessageGone(message);
+  const attachment = message.attachment ?? sharedAttachment;
+  const hasAttachment = !gone && (attachment || message.attachmentUrl);
+  const reply = !gone && message.replyTo?.chatId === message.chatId && !isMessageGone(message.replyTo) ? message.replyTo : null;
   return {
     ...publicMessage,
+    sender: publicPresence(message.sender),
+    content: gone ? "" : message.content,
+    deletedForEveryone: gone,
+    pinnedAt: gone ? null : message.pinnedAt,
+    reactions: gone ? [] : message.reactions,
     replyToId: reply?.id ?? null,
     replyTo: reply ? {
       ...reply, attachmentUrl: reply.attachmentUrl && !reply.deletedForEveryone ? `/api/media/messages/${reply.id}` : null
     } : null,
-    attachment: hasAttachment ? message.attachment : null,
+    attachment: hasAttachment ? attachment : null,
     attachmentUrl: hasAttachment ? `/api/media/messages/${message.id}` : null
   };
 }
@@ -88,7 +108,7 @@ export async function createMessage(input: {
         where: {
           id: input.replyToId,
           chatId: input.chatId,
-          deletedForEveryone: false
+          ...visibleMessages()
         }
       });
 
@@ -97,68 +117,47 @@ export async function createMessage(input: {
       }
     }
 
-    const syncVersion = await nextMessageVersion(tx, input.chatId);
-    const created = await tx.message.create({
-      data: {
-        chatId: input.chatId,
-        senderId: input.senderId,
-        content,
-        type,
-        replyToId: input.replyToId,
-        clientMessageId: input.clientMessageId,
-        requestFingerprint,
-        syncVersion
-      }
-    });
-
-    if (input.attachmentId) {
-      const result = await tx.attachment.updateMany({
-        where: {
-          id: input.attachmentId,
-          uploaderId: input.senderId,
-          messageId: null,
-          expiresAt: { gt: new Date() },
-          ...attachmentTypeFilter(type, card?.kind)
-        },
-        data: {
-          messageId: created.id,
-          expiresAt: null
-        }
-      });
-
-      if (result.count !== 1) {
-        throw new ApiError(409, "INVALID_ATTACHMENT", "Invalid or unavailable attachment");
-      }
-    }
-
-    await tx.chat.update({
-      where: { id: input.chatId },
-      data: { latestMessageId: created.id }
-    });
-
-    await tx.chatMember.updateMany({
-      where: {
-        chatId: input.chatId,
-        userId: { not: input.senderId }
-      },
-      data: {
-        unreadCount: { increment: 1 }
-      }
-    });
-
-    const recipients = await tx.chatMember.findMany({
-      where: { chatId: input.chatId, userId: { not: input.senderId } }, select: { userId: true }
-    });
-    if (recipients.length) {
-      await tx.messageReceipt.createMany({ data: recipients.map(({ userId }) => ({ messageId: created.id, userId })) });
-    }
-
-    const message = presentMessage(await tx.message.findUniqueOrThrow({
-      where: { id: created.id },
-      include: messageInclude
-    }));
+    const message = await writeMessage(tx, {
+      chatId: input.chatId, senderId: input.senderId, content, type,
+      replyToId: input.replyToId, clientMessageId: input.clientMessageId, requestFingerprint
+    }, input.attachmentId ? { id: input.attachmentId, kind: card?.kind } : undefined);
     return { message, created: true };
   });
+}
+
+// Callers hold the chat lock and have already checked permission to send.
+export async function writeMessage(tx: Prisma.TransactionClient, input: Pick<Prisma.MessageUncheckedCreateInput,
+  "chatId" | "senderId" | "content" | "type" | "replyToId" | "clientMessageId" | "requestFingerprint" |
+  "sharedAttachmentId" | "forwarded" | "expiresAt">, upload?: { id: string; kind?: string }) {
+  const { chatId, senderId } = input;
+  const chat = await tx.chat.findUniqueOrThrow({ where: { id: chatId }, select: { expirationSeconds: true } });
+  const chatExpiry = chat.expirationSeconds ? Date.now() + chat.expirationSeconds * 1000 : Infinity;
+  const sourceExpiry = input.expiresAt instanceof Date ? input.expiresAt.getTime() : Infinity;
+  const expiry = Math.min(chatExpiry, sourceExpiry);
+  if (expiry <= Date.now()) throw new ApiError(409, "MESSAGE_EXPIRED", "This message has expired");
+  const syncVersion = await nextMessageVersion(tx, chatId);
+  const created = await tx.message.create({
+    data: { ...input, expiresAt: Number.isFinite(expiry) ? new Date(expiry) : null, syncVersion }
+  });
+  if (upload) {
+    const linked = await tx.attachment.updateMany({
+      where: {
+        id: upload.id, uploaderId: senderId, messageId: null, expiresAt: { gt: new Date() },
+        ...attachmentTypeFilter(created.type, upload.kind)
+      },
+      data: { messageId: created.id, expiresAt: null }
+    });
+    if (linked.count !== 1) throw new ApiError(409, "INVALID_ATTACHMENT", "Invalid or unavailable attachment");
+  }
+
+  await tx.chat.update({ where: { id: chatId }, data: { latestMessageId: created.id } });
+  const recipients = { chatId, userId: { not: senderId } };
+  await tx.chatMember.updateMany({ where: recipients, data: { unreadCount: { increment: 1 } } });
+  const members = await tx.chatMember.findMany({ where: recipients, select: { userId: true } });
+  if (members.length) {
+    await tx.messageReceipt.createMany({ data: members.map(({ userId }) => ({ messageId: created.id, userId })) });
+  }
+  return presentMessage(await tx.message.findUniqueOrThrow({ where: { id: created.id }, include: messageInclude }));
 }
 
 function attachmentTypeFilter(type: MessageType, kind: string | undefined): Prisma.AttachmentWhereInput {
@@ -190,7 +189,7 @@ export async function editMessage(messageId: number, userId: number, content: st
   return withChatLock(await findMessageChat(messageId, userId), async (tx) => {
     const message = await findOwnedMessage(tx, messageId, userId);
     await authorizeChatAction(tx, message.chatId, userId);
-    if (message.deletedForEveryone || readStructuredMessage(message.content)?.success ||
+    if (isMessageGone(message) || readStructuredMessage(message.content)?.success ||
       storedPollOptionCount(message.content) || readStructuredMessage(content)) {
       throw new ApiError(409, "MESSAGE_NOT_EDITABLE", "This message cannot be edited");
     }
@@ -207,20 +206,25 @@ export async function deleteMessageForEveryone(messageId: number, userId: number
   return withChatLock(await findMessageChat(messageId, userId), async (tx) => {
     const message = await findOwnedMessage(tx, messageId, userId);
     await ensureChatMember(message.chatId, userId, tx);
-    if (message.deletedForEveryone) {
-      return presentMessage(await tx.message.findUniqueOrThrow({ where: { id: messageId }, include: messageInclude }));
-    }
-    const seen = await tx.messageReceipt.findMany({ where: { messageId, seenAt: { not: null } }, select: { userId: true } });
-    await tx.chatMember.updateMany({
-      where: { chatId: message.chatId, joinedAt: { lte: message.createdAt }, unreadCount: { gt: 0 },
-        userId: { notIn: [userId, ...seen.map((receipt) => receipt.userId)] } },
-      data: { unreadCount: { decrement: 1 } }
-    });
-    const syncVersion = await nextMessageVersion(tx, message.chatId);
-    return presentMessage(await tx.message.update({
-      where: { id: messageId },
-      data: { content: "", attachmentUrl: null, deletedForEveryone: true, syncVersion },
-      include: messageInclude
-    }));
+    return removeMessage(tx, message);
   });
+}
+
+export async function removeMessage(tx: Prisma.TransactionClient, message: Message) {
+  const { id, chatId, senderId, createdAt } = message;
+  if (message.deletedForEveryone) {
+    return presentMessage(await tx.message.findUniqueOrThrow({ where: { id }, include: messageInclude }));
+  }
+  const seen = await tx.messageReceipt.findMany({ where: { messageId: id, seenAt: { not: null } }, select: { userId: true } });
+  await tx.chatMember.updateMany({
+    where: { chatId, joinedAt: { lte: createdAt }, unreadCount: { gt: 0 },
+      userId: { notIn: [senderId, ...seen.map((receipt) => receipt.userId)] } },
+    data: { unreadCount: { decrement: 1 } }
+  });
+  const syncVersion = await nextMessageVersion(tx, chatId);
+  return presentMessage(await tx.message.update({
+    where: { id },
+    data: { content: "", attachmentUrl: null, pinnedAt: null, deletedForEveryone: true, syncVersion },
+    include: messageInclude
+  }));
 }

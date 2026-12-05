@@ -44,6 +44,9 @@ export type Message = {
   type: "TEXT" | "IMAGE" | "AUDIO" | "FILE" | "SYSTEM";
   content: string;
   clientMessageId?: string | null;
+  forwarded?: boolean;
+  pinnedAt?: string | null;
+  expiresAt?: string | null;
   syncVersion?: number;
   attachmentUrl?: string | null;
   attachment?: { fileName: string; mimeType: string; size: number } | null;
@@ -62,7 +65,21 @@ export type Chat = {
   title?: string | null;
   imageUrl?: string | null;
   latestMessage?: Message | null;
+  expirationSeconds?: number | null;
   members: ChatMember[];
   createdAt: string;
   updatedAt: string;
+};
+
+export type ChatPreferences = {
+  isMuted: boolean;
+  wallpaperUrl: string | null;
+  bubbleTheme: "violet" | "teal" | "rose" | "slate" | null;
+};
+
+export type AccountPreferences = {
+  browserNotifications: boolean;
+  notificationSounds: boolean;
+  showOnline: boolean;
+  showLastSeen: boolean;
 };

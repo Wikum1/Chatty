@@ -1,6 +1,7 @@
 import { authorizeChatAction, withChatLock } from "./chat-access.js";
 import { nextMessageVersion } from "./message-version.js";
 import { ApiError } from "../utils/api-error.js";
+import { isMessageGone } from "./message.service.js";
 
 export async function recordReceipts(chatId: number, userId: number, ids: number[], seen: boolean) {
   return withChatLock(chatId, async (tx) => {
@@ -12,7 +13,7 @@ export async function recordReceipts(chatId: number, userId: number, ids: number
     const messages = await tx.message.findMany({
       where: { chatId, id: { in: uniqueIds } },
       select: {
-        id: true, senderId: true, deletedForEveryone: true, createdAt: true,
+        id: true, senderId: true, deletedForEveryone: true, createdAt: true, expiresAt: true,
         receipts: { where: { userId }, take: 1, select: { deliveredAt: true, seenAt: true } }
       }
     });
@@ -20,7 +21,7 @@ export async function recordReceipts(chatId: number, userId: number, ids: number
 
     const changedIds = messages.filter((message) => {
       const receipt = message.receipts[0];
-      return message.senderId !== userId && !message.deletedForEveryone &&
+      return message.senderId !== userId && !isMessageGone(message) &&
         (receipt || message.createdAt >= member.joinedAt) &&
         (seen ? !receipt?.seenAt : !receipt?.deliveredAt);
     }).map((message) => message.id);

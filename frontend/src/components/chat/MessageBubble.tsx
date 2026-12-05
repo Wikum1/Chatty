@@ -1,5 +1,5 @@
 import { format } from "date-fns";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { Dialog } from "@/components/common/Dialog";
 import {
@@ -7,14 +7,22 @@ import {
   CalendarDays,
   Check,
   CheckCheck,
+  CheckSquare,
+  Clock3,
+  Copy,
   Edit3,
   FileText,
+  Forward,
   MoreHorizontal,
+  Pin,
+  PinOff,
   SmilePlus,
+  Star,
   Trash2,
   UserRound
 } from "lucide-react";
 import type { ChatMember, Message } from "@/lib/types";
+import type { MessageIntent } from "./useMessageTools";
 
 type StructuredContent =
   | {
@@ -103,6 +111,9 @@ export function MessageBubble({
   isMine,
   currentUserId,
   group,
+  starred,
+  canPin,
+  onAction,
   members,
   onEdit,
   onDelete,
@@ -112,6 +123,9 @@ export function MessageBubble({
   isMine: boolean;
   currentUserId: number;
   group: boolean;
+  starred: boolean;
+  canPin: boolean;
+  onAction: (action: MessageIntent) => void;
   members: ChatMember[];
   onEdit: (messageId: number, content: string) => void;
   onDelete: (messageId: number) => void;
@@ -122,6 +136,25 @@ export function MessageBubble({
   const { mediaReady } = useAuth();
   const [failedAttachment, setFailedAttachment] = useState<string | null>(null);
   const [action, setAction] = useState<"actions" | "edit" | "delete" | "react" | null>(null);
+  const [expired, setExpired] = useState<string | null>(null);
+  useEffect(() => {
+    const timestamp = message.expiresAt;
+    if (!timestamp) return;
+    const end = Date.parse(timestamp);
+    let timer: ReturnType<typeof setTimeout>;
+    function check() {
+      const remaining = end - Date.now();
+      if (remaining <= 0) setExpired(timestamp ?? null);
+      else timer = setTimeout(check, Math.min(remaining, 2147483647));
+    }
+    check();
+    return () => clearTimeout(timer);
+  }, [message.expiresAt]);
+  const gone = message.deletedForEveryone || Boolean(message.expiresAt && expired === message.expiresAt);
+  function run(intent: MessageIntent) {
+    setAction(null);
+    onAction(intent);
+  }
   const attachmentKind = structured?.kind === "video" || structured?.kind === "document" ? structured : null;
   const attachmentUrl = message.attachment || message.attachmentUrl ? `/api/media/messages/${message.id}` : null;
   const attachmentName = message.attachment?.fileName || attachmentKind?.fileName || "Document";
@@ -162,17 +195,17 @@ export function MessageBubble({
   return (
     <div className="message-row" data-mine={isMine}>
       <div className="message-unit">
-        {!message.deletedForEveryone && <button type="button" className="icon-button message-actions"
-          onClick={() => setAction(isMine ? "actions" : "react")} aria-label={isMine ? "Message actions" : "React to message"}
-          title={isMine ? "Message actions" : "React to message"}>
-          {isMine ? <MoreHorizontal size={18} /> : <SmilePlus size={17} />}
+        {!gone && <button type="button" className="icon-button message-actions"
+          onClick={() => setAction("actions")} aria-label="Message actions" title="Message actions">
+          <MoreHorizontal size={18} />
         </button>}
         <div className="message-card">
           {!isMine && group && <p className="message-sender">{message.sender.name}</p>}
-          {message.deletedForEveryone ? (
-            <p className="text-sm italic opacity-70">This message was deleted</p>
+          {gone ? (
+            <p className="text-sm italic opacity-70">{message.expiresAt ? "This message has expired" : "This message was deleted"}</p>
           ) : (
             <>
+              {message.forwarded && <p className="message-forwarded"><Forward size={13} />Forwarded</p>}
               {attachmentUrl && !visibleAttachment && (
                 <p className="mb-2 text-sm opacity-80">{mediaReady ? "Attachment unavailable" : "Connecting to attachments…"}</p>
               )}
@@ -276,7 +309,7 @@ export function MessageBubble({
             </>
           )}
 
-          {Object.keys(groupedReactions).length > 0 && (
+          {!gone && Object.keys(groupedReactions).length > 0 && (
             <div className="mt-2 flex flex-wrap gap-1">
               {Object.entries(groupedReactions).map(([emoji, count]) => (
                 <span key={emoji} className="reaction-chip">
@@ -287,9 +320,14 @@ export function MessageBubble({
           )}
 
           <div className="message-meta">
+            {!gone && starred && <Star size={12} fill="currentColor" aria-label="Starred" />}
+            {!gone && message.pinnedAt && <Pin size={12} aria-label="Pinned" />}
+            {!gone && message.expiresAt && <span title={"Expires " + new Date(message.expiresAt).toLocaleString()}>
+              <Clock3 size={13} aria-label="Disappearing message" />
+            </span>}
             <time dateTime={message.createdAt}>{format(new Date(message.createdAt), "h:mm a")}</time>
             {message.isEdited && <span>edited</span>}
-            {status && !message.deletedForEveryone && (
+            {status && !gone && (
               <span title={status} role="img" aria-label={status} className={status === "Seen" ? "receipt-seen" : ""}>
                 {status === "Sent" ? <Check size={13} /> : <CheckCheck size={13} />}
               </span>
@@ -298,13 +336,20 @@ export function MessageBubble({
         </div>
 
       </div>
-      {action && !message.deletedForEveryone && <Dialog title={{
+      {action && !gone && <Dialog title={{
         actions: "Message actions", edit: "Edit message", delete: "Delete message?", react: "React to message"
       }[action]} onClose={() => setAction(null)}>
         {action === "actions" && <div className="message-action-list">
           <button type="button" className="btn-secondary" onClick={() => setAction("react")}><SmilePlus size={17} /> Add reaction</button>
-          {!structured && <button type="button" className="btn-secondary" onClick={() => setAction("edit")}><Edit3 size={17} /> Edit</button>}
-          <button type="button" className="btn-secondary danger-text" onClick={() => setAction("delete")}><Trash2 size={17} /> Delete for everyone</button>
+          <button type="button" className="btn-secondary" onClick={() => run("copy")}><Copy size={17} /> Copy message</button>
+          <button type="button" className="btn-secondary" onClick={() => run("forward")}><Forward size={17} /> Forward message</button>
+          <button type="button" className="btn-secondary" onClick={() => run("star")}><Star size={17} /> {starred ? "Remove star" : "Star message"}</button>
+          {canPin && <button type="button" className="btn-secondary" onClick={() => run("pin")}>
+            {message.pinnedAt ? <PinOff size={17} /> : <Pin size={17} />}{message.pinnedAt ? "Unpin message" : "Pin message"}
+          </button>}
+          <button type="button" className="btn-secondary" onClick={() => run("select")}><CheckSquare size={17} /> Select message</button>
+          {isMine && !structured && <button type="button" className="btn-secondary" onClick={() => setAction("edit")}><Edit3 size={17} /> Edit</button>}
+          {isMine && <button type="button" className="btn-secondary danger-text" onClick={() => setAction("delete")}><Trash2 size={17} /> Delete for everyone</button>}
         </div>}
         {action === "edit" && <form className="dialog-fields" onSubmit={(event) => {
           event.preventDefault();

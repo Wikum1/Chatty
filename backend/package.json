@@ -10,6 +10,7 @@
     "test:attachments": "node --test test/attachments.test.mjs",
     "test:security": "node --test test/security.test.mjs",
     "test:messaging": "node --test test/messaging.test.mjs",
+    "test:advanced": "node --test test/advanced-messaging.test.mjs",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "prisma:studio": "prisma studio"

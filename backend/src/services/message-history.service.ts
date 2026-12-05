@@ -1,6 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import { ensureChatMember, withChatLock } from "./chat-access.js";
-import { messageInclude, presentMessage } from "./message.service.js";
+import { messageInclude, presentMessage, visibleMessages } from "./message.service.js";
 import { ApiError } from "../utils/api-error.js";
 
 const lastId = 2147483647;
@@ -13,8 +13,10 @@ export async function getChatMessages(chatId: number, userId: number, options: {
     const where: Prisma.MessageWhereInput = { chatId, id: { lt: options.beforeId } };
     if (options.query) {
       const term = options.query.replace(/[\\%_]/g, "\\$&");
-      where.deletedForEveryone = false;
-      where.OR = [{ content: { contains: term } }, { attachment: { fileName: { contains: term } } }];
+      where.AND = [visibleMessages(), { OR: [
+        { content: { contains: term } }, { attachment: { fileName: { contains: term } } },
+        { sharedAttachment: { fileName: { contains: term } } }
+      ] }];
     }
     const rows = await tx.message.findMany({
       where,

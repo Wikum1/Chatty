@@ -2,7 +2,7 @@ import type { Request, Response } from "express";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { prisma } from "../prisma.js";
-import { revokeSession, signToken } from "../utils/jwt.js";
+import { revokeSession, signToken, trackSession, verifyToken } from "../utils/jwt.js";
 import { disconnectSession } from "../socket/realtime.js";
 import { ApiError } from "../utils/api-error.js";
 import { requestBudget } from "../utils/rate-limit.js";
@@ -48,6 +48,7 @@ export async function register(req: Request, res: Response) {
   });
 
   const token = signToken({ userId: user.id });
+  await trackSession(verifyToken(token), req.get("User-Agent"));
   return res.status(201).json({ user, token });
 }
 
@@ -59,13 +60,14 @@ export async function login(req: Request, res: Response) {
     throw new ApiError(429, "RATE_LIMITED", "Too many login attempts. Please try again later");
   }
 
-  const user = await prisma.user.findUnique({ where: { email: data.email } });
+  const user = await prisma.user.findUnique({ where: { email: data.email }, select: { ...publicUserSelect, password: true } });
   const isMatch = await bcrypt.compare(data.password, user?.password ?? await dummyHash);
   if (!user || !isMatch) {
     throw new ApiError(401, "INVALID_CREDENTIALS", "Invalid email or password");
   }
 
   const token = signToken({ userId: user.id });
+  await trackSession(verifyToken(token), req.get("User-Agent"));
   const { password: _password, ...safeUser } = user;
   return res.json({ user: safeUser, token });
 }
@@ -83,5 +85,25 @@ export async function me(req: Request, res: Response) {
 export async function logout(req: Request, res: Response) {
   await revokeSession(req.user!);
   disconnectSession(req.user!.sessionHash);
+  return res.status(204).end();
+}
+
+export async function sessionList(req: Request, res: Response) {
+  const active = req.user!;
+  const rows = await prisma.activeSession.findMany({
+    where: { userId: active.userId, expiresAt: { gt: new Date() } },
+    orderBy: { createdAt: "desc" },
+    select: { id: true, tokenHash: true, userAgent: true, createdAt: true, expiresAt: true }
+  });
+  return res.json({ sessions: rows.map(({ tokenHash, ...info }) => ({ ...info, current: tokenHash === active.sessionHash })) });
+}
+
+export async function revokeDevice(req: Request, res: Response) {
+  const id = z.uuid().parse(req.params.sessionId);
+  const userId = req.user!.userId;
+  const session = await prisma.activeSession.findFirst({ where: { id, userId, expiresAt: { gt: new Date() } } });
+  if (!session) throw new ApiError(404, "SESSION_NOT_FOUND", "Session not found");
+  await revokeSession({ userId, sessionHash: session.tokenHash, exp: Math.floor(session.expiresAt.getTime() / 1000) });
+  disconnectSession(session.tokenHash);
   return res.status(204).end();
 }

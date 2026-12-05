@@ -5,17 +5,7 @@ import { lockUserPair } from "../services/chat-access.js";
 import { ApiError } from "../utils/api-error.js";
 import { pathId, webUrl } from "../utils/request-input.js";
 import { publishChat } from "../socket/realtime.js";
-
-const publicUserSelect = {
-  id: true,
-  name: true,
-  email: true,
-  avatarUrl: true,
-  about: true,
-  isOnline: true,
-  lastSeen: true,
-  createdAt: true
-};
+import { publicProfile, publicUserFields } from "../services/profile-visibility.js";
 
 export async function searchUsers(req: Request, res: Response) {
   const q = z.string().trim().max(191).optional().parse(req.query.q);
@@ -32,12 +22,12 @@ export async function searchUsers(req: Request, res: Response) {
         { email: { contains: q } }
       ]
     },
-    select: publicUserSelect,
+    select: publicUserFields,
     take: 15,
     orderBy: { name: "asc" }
   });
 
-  return res.json({ users });
+  return res.json({ users: users.map(publicProfile) });
 }
 
 export async function updateProfile(req: Request, res: Response) {
@@ -52,10 +42,10 @@ export async function updateProfile(req: Request, res: Response) {
   const user = await prisma.user.update({
     where: { id: req.user!.userId },
     data,
-    select: publicUserSelect
+    select: publicUserFields
   });
 
-  return res.json({ user });
+  return res.json({ user: publicProfile(user) });
 }
 
 export async function blockUser(req: Request, res: Response) {

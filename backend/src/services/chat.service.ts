@@ -1,43 +1,54 @@
-import { ChatType, MemberRole } from "@prisma/client";
+import { ChatType, MemberRole, type Prisma } from "@prisma/client";
 import { prisma } from "../prisma.js";
 import { ApiError } from "../utils/api-error.js";
 import { ensureChatMember, ensurePairCanInteract, lockUserPair, withChatLock } from "./chat-access.js";
+import { isMessageGone } from "./message.service.js";
+import { publicProfile, publicUserFields } from "./profile-visibility.js";
 export { ensureChatMember } from "./chat-access.js";
 
 export const chatInclude = {
   members: {
+    omit: { wallpaperUrl: true, bubbleTheme: true },
     include: {
-      user: {
-        select: {
-          id: true,
-          name: true,
-          email: true,
-          avatarUrl: true,
-          about: true,
-          isOnline: true,
-          lastSeen: true
-        }
-      }
+      user: { select: publicUserFields }
     }
   },
   latestMessage: {
-    omit: { requestFingerprint: true },
+    omit: { requestFingerprint: true, sharedAttachmentId: true },
     include: {
+      attachment: { select: { fileName: true, mimeType: true, size: true } },
+      sharedAttachment: { select: { fileName: true, mimeType: true, size: true } },
       sender: {
         select: { id: true, name: true, avatarUrl: true }
       }
     }
   }
-};
+} as const;
+
+function presentChat(chat: Prisma.ChatGetPayload<{ include: typeof chatInclude }>, viewerId: number) {
+  const { latestMessage, ...fields } = chat;
+  const members = chat.members.map((member) => ({
+    ...member, isMuted: member.userId === viewerId && member.isMuted, user: publicProfile(member.user)
+  }));
+  if (!latestMessage) return { ...fields, members, latestMessage: null };
+  const { sharedAttachment, ...message } = latestMessage;
+  if (isMessageGone(message)) {
+    return { ...fields, members, latestMessage: { ...message, content: "", attachment: null, attachmentUrl: null, deletedForEveryone: true } };
+  }
+  return { ...fields, members, latestMessage: {
+    ...message, attachment: message.attachment ?? sharedAttachment, attachmentUrl: null
+  } };
+}
 
 export async function getMyChats(userId: number) {
-  return prisma.chat.findMany({
+  const chats = await prisma.chat.findMany({
     where: {
       members: { some: { userId } }
     },
     include: chatInclude,
     orderBy: { updatedAt: "desc" }
   });
+  return chats.map((chat) => presentChat(chat, userId));
 }
 
 export async function createOrGetDirectChat(myUserId: number, otherUserId: number) {
@@ -57,10 +68,10 @@ export async function createOrGetDirectChat(myUserId: number, otherUserId: numbe
       },
       include: chatInclude
     });
-    if (existing) return existing;
+    if (existing) return presentChat(existing, myUserId);
 
     await ensurePairCanInteract(tx, myUserId, otherUserId);
-    return tx.chat.create({
+    const chat = await tx.chat.create({
       data: {
         type: ChatType.DIRECT,
         createdById: myUserId,
@@ -73,6 +84,7 @@ export async function createOrGetDirectChat(myUserId: number, otherUserId: numbe
       },
       include: chatInclude
     });
+    return presentChat(chat, myUserId);
   });
 }
 
@@ -83,7 +95,7 @@ export async function createGroupChat(ownerId: number, title: string, memberIds:
     throw new ApiError(400, "INVALID_INPUT", "A group needs at least 2 members");
   }
 
-  return prisma.chat.create({
+  const chat = await prisma.chat.create({
     data: {
       type: ChatType.GROUP,
       title,
@@ -98,6 +110,7 @@ export async function createGroupChat(ownerId: number, title: string, memberIds:
     },
     include: chatInclude
   });
+  return presentChat(chat, ownerId);
 }
 
 export async function addMemberToGroup(chatId: number, requesterId: number, userId: number) {

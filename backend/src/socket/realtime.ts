@@ -92,14 +92,20 @@ export async function publishReceipts(result: { chatId: number; userId: number; 
   }, { actorId: result.userId });
 }
 
-export async function publishPresence(userId: number, isOnline: boolean, lastSeen?: Date) {
+export async function publishPresence(userId: number, isOnline?: boolean, lastSeen?: Date) {
   if (!io) return;
+  const privacy = await prisma.user.findUnique({
+    where: { id: userId }, select: { showOnline: true, showLastSeen: true }
+  });
+  if (!privacy || (isOnline === true && !privacy.showOnline) ||
+    (isOnline === false && !privacy.showOnline && !privacy.showLastSeen)) return;
   const peers = await prisma.chatMember.findMany({
     where: { userId: { not: userId }, chat: { members: { some: { userId } } } },
     distinct: ["userId"],
     select: { userId: true }
   });
   if (peers.length) {
-    io.to(peers.map((peer) => userRoom(peer.userId))).emit(isOnline ? "user_online" : "user_offline", { userId, lastSeen });
+    const event = isOnline === undefined ? "presence_changed" : isOnline ? "user_online" : "user_offline";
+    io.to(peers.map((peer) => userRoom(peer.userId))).emit(event, { userId, lastSeen: privacy.showLastSeen ? lastSeen : undefined });
   }
 }

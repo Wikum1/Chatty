@@ -1,5 +1,5 @@
 import type { NextFunction, Request, Response } from "express";
-import { assertSessionActive, verifyToken } from "../utils/jwt.js";
+import { assertSessionActive, trackSession, verifyToken } from "../utils/jwt.js";
 import { ApiError } from "../utils/api-error.js";
 
 export async function requireAuth(req: Request, _res: Response, next: NextFunction) {
@@ -11,5 +11,6 @@ export async function requireAuth(req: Request, _res: Response, next: NextFuncti
     throw new ApiError(401, "INVALID_SESSION", "Invalid or expired session");
   }
   await assertSessionActive(req.user);
+  await trackSession(req.user, req.get("User-Agent"));
   return next();
 }

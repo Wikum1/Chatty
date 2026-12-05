@@ -1,9 +1,8 @@
 import { authorizeChatAction, withChatLock } from "./chat-access.js";
-import { findMessageChat } from "./message.service.js";
+import { findMessageChat, messageInclude, presentMessage, visibleMessages } from "./message.service.js";
 import { storedPollOptionCount } from "../utils/message-input.js";
 import { ApiError } from "../utils/api-error.js";
 import { nextMessageVersion } from "./message-version.js";
-import { messageInclude, presentMessage } from "./message.service.js";
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const reactionEmoji = /[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u;
@@ -12,7 +11,7 @@ export async function addReaction(messageId: number, userId: number, emoji: stri
   const chatId = await findMessageChat(messageId, userId);
   return withChatLock(chatId, async (tx) => {
     await authorizeChatAction(tx, chatId, userId);
-    const target = await tx.message.findFirst({ where: { id: messageId, deletedForEveryone: false } });
+    const target = await tx.message.findFirst({ where: { id: messageId, ...visibleMessages() } });
     if (!target) throw new ApiError(404, "MESSAGE_NOT_FOUND", "Message not found");
 
     if (emoji.startsWith("poll:")) {

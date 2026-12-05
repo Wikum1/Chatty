@@ -1,15 +1,16 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import { Check, LogOut, Plus, UserMinus, X } from "lucide-react";
+import { Check, LogOut, Plus, Settings2, UserMinus, X } from "lucide-react";
 import { Avatar } from "@/components/common/Avatar";
 import { Dialog } from "@/components/common/Dialog";
 import { ListSkeleton } from "@/components/common/Feedback";
 import { useTheme } from "@/contexts/ThemeContext";
 import { apiFetch } from "@/lib/api";
 import { getChatDisplay } from "@/lib/chat";
-import type { Chat, User } from "@/lib/types";
+import type { Chat, ChatPreferences, User } from "@/lib/types";
 import { usePeopleSearch } from "./usePeopleSearch";
+import { ConversationContent, type ConversationTab } from "./AdvancedDialogs";
 
 export type ProfileFields = { name: string; about: string; avatarUrl: string };
 
@@ -91,11 +92,12 @@ export function GroupDialog({ onClose, onCreate }: {
   </Dialog>;
 }
 
-export function ProfileDialog({ user, onClose, onSave, onLogout }: {
+export function ProfileDialog({ user, onClose, onSave, onLogout, onAccountSettings }: {
   user: User;
   onClose: () => void;
   onSave: (fields: ProfileFields) => Promise<void>;
   onLogout: () => Promise<void>;
+  onAccountSettings: () => void;
 }) {
   const { theme, setTheme } = useTheme();
   const [busy, setBusy] = useState(false);
@@ -146,15 +148,21 @@ export function ProfileDialog({ user, onClose, onSave, onLogout }: {
         <button type="submit" className="btn-primary" disabled={busy}>{busy ? "Working…" : "Save profile"}</button>
       </div>
     </form>
+    <button type="button" className="btn-secondary mt-3" onClick={onAccountSettings} disabled={busy}>
+      <Settings2 size={17} /> Account settings
+    </button>
   </Dialog>;
 }
 
-export function ConversationDetails({ chat, user, onClose, onRefresh, onLeave }: {
+export function ConversationDetails({ chat, user, onClose, onRefresh, onLeave, initialTab, preferences, onPreferences }: {
   chat: Chat;
   user: User;
   onClose: () => void;
   onRefresh: () => Promise<void>;
   onLeave: () => void;
+  initialTab: ConversationTab;
+  preferences: ChatPreferences | null;
+  onPreferences: (value: ChatPreferences) => void;
 }) {
   const { title, image, subtitle } = getChatDisplay(chat, user.id);
   const group = chat.type === "GROUP";
@@ -165,6 +173,8 @@ export function ConversationDetails({ chat, user, onClose, onRefresh, onLeave }:
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [tab, setTab] = useState<ConversationTab>(initialTab);
+  const canManage = !group || admin;
 
   async function modify(person: User, remove: boolean) {
     if (busy) return;
@@ -195,8 +205,17 @@ export function ConversationDetails({ chat, user, onClose, onRefresh, onLeave }:
     <div className="profile-summary"><Avatar name={title} image={image} size="lg" online={subtitle === "Online"} />
       <div><strong>{title}</strong><span className="muted">{subtitle}</span></div>
     </div>
-    {!group && peer?.about && <p className="contact-about">{peer.about}</p>}
-    {group && <div className="dialog-fields">
+    <div className="feature-tabs" role="group" aria-label="Conversation sections">
+      {([
+        ["about", "About"], ["pins", "Pinned"], ["media", "Media"], ["documents", "Documents"],
+        ["links", "Links"], ["appearance", "Preferences"]
+      ] as const).map(([key, label]) => <button type="button" className="btn-secondary" key={key} aria-pressed={tab === key}
+        onClick={() => setTab(key)} disabled={busy}>{label}</button>)}
+    </div>
+    {tab !== "about" && tab !== "appearance" && <ConversationContent key={tab} chat={chat} category={tab} canPin={canManage} />}
+    {tab === "appearance" && <ConversationPreferences chat={chat} canManage={canManage} value={preferences} onSave={onPreferences} onRefresh={onRefresh} />}
+    {tab === "about" && !group && peer?.about && <p className="contact-about">{peer.about}</p>}
+    {tab === "about" && group && <div className="dialog-fields">
       {admin && <label className="field-label">Add a member
         <input className="form-input" type="search" placeholder="Search by name or email" value={query}
           onChange={(event) => setQuery(event.target.value)} disabled={busy || !!target} maxLength={191} />
@@ -225,4 +244,70 @@ export function ConversationDetails({ chat, user, onClose, onRefresh, onLeave }:
     {notice && <p className="muted mt-2" role="status">{notice}</p>}
     {error && <p className="form-error mt-2" role="alert">{error}</p>}
   </Dialog>;
+}
+
+function ConversationPreferences({ chat, canManage, value, onSave, onRefresh }: {
+  chat: Chat;
+  canManage: boolean;
+  value: ChatPreferences | null;
+  onSave: (preferences: ChatPreferences) => void;
+  onRefresh: () => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [expiry, setExpiry] = useState(String(chat.expirationSeconds ?? ""));
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy || !value) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const data = new FormData(event.currentTarget);
+      const preferences = await apiFetch<ChatPreferences>("/chats/" + chat.id + "/preferences", {
+        method: "PATCH", body: JSON.stringify({
+          wallpaperUrl: String(data.get("wallpaper") ?? "").trim() || null,
+          bubbleTheme: data.get("bubble") || null, isMuted: data.has("muted")
+        })
+      });
+      onSave(preferences);
+      if (canManage && expiry !== String(chat.expirationSeconds ?? "")) {
+        await apiFetch("/chats/" + chat.id + "/expiration", {
+          method: "PATCH", body: JSON.stringify({ seconds: expiry ? Number(expiry) : null })
+        });
+        await onRefresh();
+      }
+      setNotice("Conversation preferences saved.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not save conversation preferences.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!value) return <p className="sidebar-note">Waiting for conversation preferences.</p>;
+  return <form className="dialog-fields" onSubmit={save}>
+    <label className="field-label">Wallpaper image URL
+      <input className="form-input" type="url" name="wallpaper" placeholder="https://…" maxLength={2048} defaultValue={value.wallpaperUrl ?? ""} />
+    </label>
+    <label className="field-label">Message bubble color
+      <select className="form-input" name="bubble" defaultValue={value.bubbleTheme ?? ""}>
+        <option value="">Default</option><option value="violet">Violet</option><option value="teal">Teal</option>
+        <option value="rose">Rose</option><option value="slate">Slate</option>
+      </select>
+    </label>
+    <label className="setting-check"><input type="checkbox" name="muted" defaultChecked={value.isMuted} /> Mute chat alerts</label>
+    {canManage ? <label className="field-label">Disappearing messages
+      <select className="form-input" value={expiry} onChange={(event) => setExpiry(event.target.value)}>
+        <option value="">Off</option><option value="3600">1 hour</option><option value="86400">24 hours</option>
+        <option value="604800">7 days</option><option value="2592000">30 days</option>
+      </select>
+      <span className="muted font-normal">Applies to messages sent after this setting is saved.</span>
+    </label> : <p className="muted text-sm">Only group admins can change the message expiration timer.</p>}
+    {error && <p className="form-error" role="alert">{error}</p>}
+    {notice && <p className="muted text-sm" role="status">{notice}</p>}
+    <button type="submit" className="btn-primary" disabled={busy}>{busy ? "Saving…" : "Save preferences"}</button>
+  </form>;
 }

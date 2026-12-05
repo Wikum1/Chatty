@@ -25,57 +25,76 @@ enum MessageType {
   SYSTEM
 }
 
+enum ScheduleState {
+  PENDING
+  SENT
+  CANCELLED
+  FAILED
+}
+
 model User {
-  id          Int          @id @default(autoincrement())
-  name        String
-  email       String       @unique
-  password    String
-  avatarUrl   String?
-  about       String       @default("Hey there! I am using Chatty.")
-  isOnline    Boolean      @default(false)
-  lastSeen    DateTime?
-  createdAt   DateTime     @default(now())
-  updatedAt   DateTime     @updatedAt
-  attachments Attachment[]
+  id                   Int          @id @default(autoincrement())
+  name                 String
+  email                String       @unique
+  password             String
+  avatarUrl            String?
+  about                String       @default("Hey there! I am using Chatty.")
+  isOnline             Boolean      @default(false)
+  lastSeen             DateTime?
+  showOnline           Boolean      @default(true)
+  showLastSeen         Boolean      @default(true)
+  browserNotifications Boolean      @default(false)
+  notificationSounds   Boolean      @default(false)
+  createdAt            DateTime     @default(now())
+  updatedAt            DateTime     @updatedAt
+  attachments          Attachment[]
 
   chatMembers  ChatMember[]
-  sentMessages Message[]        @relation("SentMessages")
-  createdChats Chat[]           @relation("CreatedChats")
+  sentMessages Message[]          @relation("SentMessages")
+  createdChats Chat[]             @relation("CreatedChats")
   receipts     MessageReceipt[]
   reactions    Reaction[]
-  blockedUsers Block[]          @relation("Blocker")
-  blockedBy    Block[]          @relation("Blocked")
+  blockedUsers Block[]            @relation("Blocker")
+  blockedBy    Block[]            @relation("Blocked")
+  starred      MessageStar[]
+  schedules    ScheduledMessage[]
+  sessions     ActiveSession[]
+  stories      Story[]
 }
 
 model Chat {
-  id              Int      @id @default(autoincrement())
-  type            ChatType @default(DIRECT)
-  title           String?
-  imageUrl        String?
-  createdById     Int?
-  latestMessageId Int?
-  syncVersion     Int      @default(0)
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
+  id                Int      @id @default(autoincrement())
+  type              ChatType @default(DIRECT)
+  title             String?
+  imageUrl          String?
+  createdById       Int?
+  latestMessageId   Int?
+  syncVersion       Int      @default(0)
+  expirationSeconds Int?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
 
-  createdBy     User?        @relation("CreatedChats", fields: [createdById], references: [id])
-  latestMessage Message?     @relation("LatestMessage", fields: [latestMessageId], references: [id])
+  createdBy     User?              @relation("CreatedChats", fields: [createdById], references: [id])
+  latestMessage Message?           @relation("LatestMessage", fields: [latestMessageId], references: [id])
   members       ChatMember[]
-  messages      Message[]    @relation("ChatMessages")
+  messages      Message[]          @relation("ChatMessages")
+  schedules     ScheduledMessage[]
 
   @@index([createdById])
   @@index([latestMessageId])
 }
 
 model ChatMember {
-  chatId      Int
-  userId      Int
-  role        MemberRole @default(MEMBER)
-  isPinned    Boolean    @default(false)
-  isArchived  Boolean    @default(false)
-  isMuted     Boolean    @default(false)
-  unreadCount Int        @default(0)
-  joinedAt    DateTime   @default(now())
+  chatId       Int
+  userId       Int
+  role         MemberRole @default(MEMBER)
+  isPinned     Boolean    @default(false)
+  isArchived   Boolean    @default(false)
+  isMuted      Boolean    @default(false)
+  unreadCount  Int        @default(0)
+  joinedAt     DateTime   @default(now())
+  wallpaperUrl String?    @db.VarChar(2048)
+  bubbleTheme  String?    @db.VarChar(20)
 
   chat Chat @relation(fields: [chatId], references: [id], onDelete: Cascade)
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -100,6 +119,11 @@ model Message {
   deletedForEveryone Boolean     @default(false)
   createdAt          DateTime    @default(now())
   attachment         Attachment?
+  sharedAttachmentId String?
+  sharedAttachment   Attachment? @relation("SharedAttachment", fields: [sharedAttachmentId], references: [id], onDelete: SetNull)
+  forwarded          Boolean     @default(false)
+  pinnedAt           DateTime?
+  expiresAt          DateTime?
 
   chat           Chat             @relation("ChatMessages", fields: [chatId], references: [id], onDelete: Cascade)
   sender         User             @relation("SentMessages", fields: [senderId], references: [id])
@@ -108,27 +132,74 @@ model Message {
   receipts       MessageReceipt[]
   reactions      Reaction[]
   latestForChats Chat[]           @relation("LatestMessage")
+  starred        MessageStar[]
 
+  @@unique([chatId, senderId, clientMessageId])
   @@index([chatId, createdAt])
   @@index([chatId, id])
   @@index([chatId, syncVersion, id])
-  @@unique([chatId, senderId, clientMessageId])
   @@index([senderId])
   @@index([replyToId])
+  @@index([sharedAttachmentId])
+  @@index([chatId, pinnedAt, id])
+  @@index([expiresAt, deletedForEveryone, id])
 }
 
 model MessageReceipt {
-  id          Int       @id @default(autoincrement())
-  messageId   Int
-  userId      Int
-  deliveredAt DateTime?
-  seenAt      DateTime?
+  id                 Int       @id @default(autoincrement())
+  messageId          Int
+  userId             Int
+  deliveredAt        DateTime?
+  seenAt             DateTime?
+  notificationReadAt DateTime?
 
   message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
   user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([messageId, userId])
   @@index([userId])
+  @@index([userId, notificationReadAt, id])
+}
+
+model MessageStar {
+  userId    Int
+  messageId Int
+  user      User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  message   Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@id([userId, messageId])
+  @@index([messageId])
+}
+
+model ScheduledMessage {
+  id        String        @id @db.Char(36)
+  chatId    Int
+  senderId  Int
+  content   String        @db.Text
+  sendAt    DateTime
+  state     ScheduleState @default(PENDING)
+  version   Int           @default(0)
+  createdAt DateTime      @default(now())
+  chat      Chat          @relation(fields: [chatId], references: [id], onDelete: Cascade)
+  sender    User          @relation(fields: [senderId], references: [id], onDelete: Cascade)
+
+  @@index([state, sendAt, id])
+  @@index([chatId, senderId, state, sendAt])
+  @@index([senderId])
+}
+
+model Story {
+  id        Int      @id @default(autoincrement())
+  userId    Int
+  content   String   @db.VarChar(400)
+  private   Boolean  @default(false)
+  isStatus  Boolean  @default(false)
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+  @@index([expiresAt])
 }
 
 model Reaction {
@@ -170,8 +241,9 @@ model Attachment {
   createdAt  DateTime  @default(now())
   expiresAt  DateTime?
 
-  uploader User     @relation(fields: [uploaderId], references: [id], onDelete: Restrict)
-  message  Message? @relation(fields: [messageId], references: [id], onDelete: SetNull)
+  uploader User      @relation(fields: [uploaderId], references: [id], onDelete: Restrict)
+  message  Message?  @relation(fields: [messageId], references: [id], onDelete: SetNull)
+  sharedBy Message[] @relation("SharedAttachment")
 
   @@index([uploaderId])
   @@index([expiresAt])
@@ -181,5 +253,18 @@ model RevokedSession {
   tokenHash String   @id @db.Char(64)
   expiresAt DateTime
 
+  @@index([expiresAt])
+}
+
+model ActiveSession {
+  id        String   @id @default(uuid()) @db.Char(36)
+  userId    Int
+  tokenHash String   @unique @db.Char(64)
+  userAgent String   @db.VarChar(255)
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
   @@index([expiresAt])
 }

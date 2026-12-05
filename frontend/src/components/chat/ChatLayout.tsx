@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiFetch, getToken, type UploadKind } from "@/lib/api";
-import type { Chat, Message, User } from "@/lib/types";
+import type { Chat, ChatPreferences, Message, User } from "@/lib/types";
 import { useAuth } from "@/contexts/AuthContext";
 import { useSocket } from "@/contexts/SocketContext";
 import { useToast } from "@/contexts/ToastContext";
@@ -15,6 +15,9 @@ import { ConversationDetails, GroupDialog, ProfileDialog, type ProfileFields } f
 import { useChatDraft } from "./useChatDraft";
 import { useChatTimeline } from "./useChatTimeline";
 import { useMessageOutbox } from "./useMessageOutbox";
+import { StarredDialog, type ConversationTab } from "./AdvancedDialogs";
+import { AccountSettings, NotificationCenter, StoriesDialog } from "./AccountDialogs";
+import { useNotifications } from "./useNotifications";
 
 export type CallType = "voice" | "video";
 
@@ -47,7 +50,9 @@ export function ChatLayout() {
   const [search, setSearch] = useState("");
   const [typingText, setTypingText] = useState("");
   const [chatFilter, setChatFilter] = useState<ChatFilter>("chats");
-  const [dialog, setDialog] = useState<"profile" | "group" | "details" | null>(null);
+  const [dialog, setDialog] = useState<"profile" | "account" | "group" | "details" | "stars" | "notifications" | "stories" | null>(null);
+  const [initialTab, setInitialTab] = useState<ConversationTab>("about");
+  const [chatPreferences, setChatPreferences] = useState<{ id: number; value: ChatPreferences } | null>(null);
   const [callState, setCallState] = useState<CallState | null>(null);
   const [localCallStream, setLocalCallStream] = useState<MediaStream | null>(null);
   const [remoteCallStream, setRemoteCallStream] = useState<MediaStream | null>(null);
@@ -65,6 +70,21 @@ export function ChatLayout() {
   const pendingDrafts = useRef(new Set<number>());
   const viewedChatRef = useRef<number | undefined>(undefined);
   const selectedChatId = selectedChat?.id;
+  const preferences = chatPreferences?.id === selectedChatId ? chatPreferences?.value ?? null : null;
+  const notifications = useNotifications(user?.id, socket, chats, selectedChatId);
+
+  useEffect(() => {
+    if (!selectedChatId || !token) return;
+    const controller = new AbortController();
+    void apiFetch<ChatPreferences>("/chats/" + selectedChatId + "/preferences", {
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)])
+    }).then((value) => {
+      if (!controller.signal.aborted) setChatPreferences({ id: selectedChatId, value });
+    }).catch((cause: unknown) => {
+      if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "Could not load chat preferences.");
+    });
+    return () => controller.abort();
+  }, [selectedChatId, token, setError]);
 
   useEffect(() => {
     if (!isLoading && !user) router.push("/login");
@@ -267,6 +287,7 @@ export function ChatLayout() {
     socket?.on("stop_typing", handleStopTyping);
     socket?.on("user_online", refreshOnline);
     socket?.on("user_offline", refreshOnline);
+    socket?.on("presence_changed", refreshOnline);
     window.addEventListener("online", reconnect);
 
     return () => {
@@ -280,6 +301,7 @@ export function ChatLayout() {
       socket?.off("stop_typing", handleStopTyping);
       socket?.off("user_online", refreshOnline);
       socket?.off("user_offline", refreshOnline);
+      socket?.off("presence_changed", refreshOnline);
       window.removeEventListener("online", reconnect);
     };
   }, [socket, selectedChatId, user?.id, scheduleLoadChats, handleAccessLost]);
@@ -669,10 +691,31 @@ export function ChatLayout() {
 
   if (isLoading || !user) return <WorkspaceSkeleton />;
 
+  function openChat(chatId: number) {
+    const chat = chats.find((item) => item.id === chatId);
+    if (!chat || !user) {
+      setError("This conversation is no longer available.");
+      scheduleLoadChats();
+      return;
+    }
+    const member = chat.members.find((item) => item.userId === user.id);
+    setChatFilter(member?.isArchived ? "archive" : chat.type === "GROUP" ? "groups" : "chats");
+    setSearch("");
+    setDialog(null);
+    selectChat(chat);
+  }
+
+  function openDetails(tab: ConversationTab) {
+    setInitialTab(tab);
+    setDialog("details");
+  }
+
   return (
     <main className="workspace">
       <div className="workspace-frame" data-conversation-open={!!selectedChat}>
-        <WorkspaceNav currentUser={user} filter={chatFilter} onFilterChange={setChatFilter} onSettings={() => setDialog("profile")} />
+        <WorkspaceNav currentUser={user} filter={chatFilter} onFilterChange={setChatFilter} onSettings={() => setDialog("profile")}
+          onStarred={() => setDialog("stars")} onNotifications={() => setDialog("notifications")}
+          onStories={() => setDialog("stories")} unread={notifications.unread} />
           <ChatSidebar
             currentUser={user}
             chats={filteredChats}
@@ -693,6 +736,9 @@ export function ChatLayout() {
           key={user.id}
           currentUser={user}
           selectedChat={selectedChat}
+          chats={chats}
+          preferences={preferences}
+          onApplyMessages={(entries) => { applyMessages(entries); scheduleLoadChats(); }}
           messages={messages}
           text={draft.text}
           typingText={typingText}
@@ -719,7 +765,8 @@ export function ChatLayout() {
           onToggleArchive={selectedChat ? () => toggleArchive(selectedChat) : undefined}
           onBlockUser={blockSelectedUser}
           onBackToChats={closeChat}
-          onOpenDetails={() => setDialog("details")}
+          onOpenDetails={() => openDetails("about")}
+          onOpenPins={() => openDetails("pins")}
           callBusy={!!callState}
           onStartCall={startCall}
         />
@@ -727,11 +774,17 @@ export function ChatLayout() {
       {callState && <CallPanel key={callState.chatId} call={callState} localStream={localCallStream} remoteStream={remoteCallStream}
         muted={callMuted} cameraOff={callCameraOff} sharing={callScreenSharing} onAccept={acceptCall} onDecline={rejectCall}
         onHangUp={endCall} onMute={toggleCallMute} onCamera={toggleCallCamera} onShare={toggleScreenShare} />}
-      {dialog === "profile" && <ProfileDialog user={user} onSave={updateProfile} onLogout={logout} onClose={() => setDialog(null)} />}
+      {dialog === "profile" && <ProfileDialog user={user} onSave={updateProfile} onLogout={logout}
+        onClose={() => setDialog(null)} onAccountSettings={() => setDialog("account")} />}
+      {dialog === "account" && <AccountSettings preferences={notifications.preferences} onSave={notifications.save} onClose={() => setDialog(null)} />}
+      {dialog === "stars" && <StarredDialog chats={chats} user={user} onOpenChat={openChat} onClose={() => setDialog(null)} />}
+      {dialog === "notifications" && <NotificationCenter chats={chats} user={user} onOpen={openChat} onClose={() => setDialog(null)} />}
+      {dialog === "stories" && <StoriesDialog user={user} onClose={() => setDialog(null)} />}
       {dialog === "group" && <GroupDialog onCreate={createGroup} onClose={() => setDialog(null)} />}
       {dialog === "details" && selectedChat && <ConversationDetails key={selectedChat.id}
         chat={selectedChat} user={user} onClose={() => setDialog(null)} onRefresh={loadChats}
-        onLeave={() => handleAccessLost(selectedChat.id)} />}
+        onLeave={() => handleAccessLost(selectedChat.id)} initialTab={initialTab} preferences={preferences}
+        onPreferences={(value) => { setChatPreferences({ id: selectedChat.id, value }); scheduleLoadChats(0); }} />}
     </main>
   );
 }

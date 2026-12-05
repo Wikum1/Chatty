@@ -6,14 +6,20 @@ import {
   Archive,
   BarChart3,
   CalendarDays,
+  CalendarClock,
   Camera,
   CloudUpload,
   CircleAlert,
+  CheckSquare,
+  Copy,
+  Forward,
   Info,
   MessageCircle,
   FileText,
   Headphones,
   Image as ImageIcon,
+  Star,
+  Trash2,
   Mic,
   MoreVertical,
   Paperclip,
@@ -35,14 +41,21 @@ import type { UploadKind } from "@/lib/api";
 import { getChatDisplay } from "@/lib/chat";
 import { emojiCategories, stickerPacks } from "@/lib/emojiData";
 import type { Chat, Message, User } from "@/lib/types";
+import type { ChatPreferences } from "@/lib/types";
 import { MessageBubble } from "./MessageBubble";
 import { useMessageSearch } from "./useMessageSearch";
 import { useVoiceDraft } from "./useVoiceDraft";
 import type { QueuedMessage } from "@/lib/messageQueue";
+import { ForwardDialog } from "./AdvancedDialogs";
+import { useMessageTools } from "./useMessageTools";
+import { ScheduleDialog } from "./ScheduleDialog";
 
 type Props = {
   currentUser: User;
   selectedChat: Chat | null;
+  chats: Chat[];
+  preferences: ChatPreferences | null;
+  onApplyMessages: (messages: Message[]) => void;
   messages: Message[];
   pendingMessages: QueuedMessage[];
   sendingMessageId: string | null;
@@ -70,6 +83,7 @@ type Props = {
   onBlockUser?: () => void;
   onBackToChats: () => void;
   onOpenDetails: () => void;
+  onOpenPins: () => void;
   callBusy: boolean;
   onStartCall: (type: "voice" | "video") => void;
 };
@@ -121,6 +135,9 @@ function queuedLabel(message: QueuedMessage) {
 export function ChatWindow({
   currentUser,
   selectedChat,
+  chats,
+  preferences,
+  onApplyMessages,
   messages,
   pendingMessages,
   sendingMessageId,
@@ -148,6 +165,7 @@ export function ChatWindow({
   onBlockUser,
   onBackToChats,
   onOpenDetails,
+  onOpenPins,
   callBusy,
   onStartCall,
 }: Props) {
@@ -160,6 +178,7 @@ export function ChatWindow({
   const [uploading, setUploading] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [confirmBlock, setConfirmBlock] = useState(false);
+  const [scheduling, setScheduling] = useState(false);
   const dragDepth = useRef(0);
   const fileBatches = useRef(new Set<number>());
   const moreTrigger = useRef<HTMLButtonElement>(null);
@@ -201,6 +220,8 @@ export function ChatWindow({
       return [];
     });
   }, [search.searching, search.results, messageQuery, messages, getLatestMessage]);
+  const tools = useMessageTools(selectedChat, filteredMessages, onApplyMessages);
+  const { clear: clearSelection } = tools;
   currentChat.current = chatId;
 
   const emojiOptions = useMemo(() => {
@@ -246,11 +267,13 @@ export function ChatWindow({
       setDragging(false);
       dragDepth.current = 0;
       setConfirmBlock(false);
+      setScheduling(false);
+      clearSelection();
       setContactForm({ name: "", phone: "", email: "" });
       setPollForm({ question: "", options: ["", ""] });
       setEventForm({ title: "", date: "", time: "", location: "", notes: "" });
     }
-  }, [chatId]);
+  }, [chatId, clearSelection]);
 
   useLayoutEffect(() => {
     const container = list.current;
@@ -532,15 +555,19 @@ export function ChatWindow({
   ];
 
   return (
-    <section className="chat-window" aria-label={display.title + " conversation"}
+    <section className="chat-window" data-bubble={preferences?.bubbleTheme ?? undefined} aria-label={display.title + " conversation"}
       onDragEnter={(event) => handleDrag(event, "enter")} onDragOver={(event) => handleDrag(event, "over")}
       onDragLeave={(event) => handleDrag(event, "leave")} onDrop={(event) => handleDrag(event, "drop")}
       onKeyDown={(event) => {
-        if (event.key !== "Escape" || toolPanel || confirmBlock) return;
+        if (event.key !== "Escape" || toolPanel || confirmBlock || scheduling || tools.modal) return;
         if (moreOpen) { setMoreOpen(false); moreTrigger.current?.focus(); }
         else if (attachMenuOpen) { setAttachMenuOpen(false); attachTrigger.current?.focus(); }
         else if (searchOpen) { setMessageQuery(""); setSearchOpen(false); searchTrigger.current?.focus(); }
+        else if (tools.selecting) tools.clear();
       }}>
+      {preferences?.wallpaperUrl && <div className="chat-wallpaper-container">
+        <img className="chat-wallpaper" src={preferences.wallpaperUrl} alt="" referrerPolicy="no-referrer" />
+      </div>}
       <header className="chat-header">
         <button type="button" onClick={onBackToChats} className="icon-button chat-back" aria-label="Back to chats" title="Back to chats"><ArrowLeft size={19} /></button>
         <button type="button" className="chat-identity" onClick={onOpenDetails} aria-label={selectedChat.type === "GROUP" ? "Group info" : "Contact info"}>
@@ -566,6 +593,15 @@ export function ChatWindow({
               <button type="button" onClick={() => { setMoreOpen(false); moreTrigger.current?.focus(); onOpenDetails(); }}>
                 <Info size={17} /> {selectedChat.type === "GROUP" ? "Group info" : "Contact info"}
               </button>
+              <button type="button" onClick={() => { setMoreOpen(false); moreTrigger.current?.focus(); onOpenPins(); }}>
+                <Pin size={17} /> Pinned messages
+              </button>
+              <button type="button" onClick={() => { setMoreOpen(false); moreTrigger.current?.focus(); setScheduling(true); }}>
+                <CalendarClock size={17} /> Scheduled messages
+              </button>
+              <button type="button" onClick={() => { setMoreOpen(false); moreTrigger.current?.focus(); tools.start(); }}>
+                <CheckSquare size={17} /> Select messages
+              </button>
               <button type="button" onClick={() => { setMoreOpen(false); moreTrigger.current?.focus(); onTogglePin?.(); }}>
                 <Pin size={17} />{membership?.isPinned ? "Unpin chat" : "Pin chat"}
               </button>
@@ -579,6 +615,33 @@ export function ChatWindow({
           </div>
         </div>
       </header>
+
+      {tools.selecting && <div className="selection-tray" role="group" aria-label="Bulk message actions">
+        <strong role="status">{tools.selected.length}/{tools.limit} selected</strong>
+        <button className="icon-button" aria-label="Copy selected" title="Copy selected" type="button" disabled={!tools.selected.length} onClick={tools.copySelection}><Copy size={17} /></button>
+        <button className="icon-button" aria-label="Forward selected" title="Forward selected" type="button" disabled={!tools.selected.length} onClick={tools.forwardSelection}><Forward size={17} /></button>
+        <button className="icon-button" aria-label="Star selected" title="Star selected" type="button" disabled={tools.busy || !tools.selected.length} onClick={() => tools.starSelection(true)}><Star size={17} /></button>
+        <button className="icon-button" aria-label="Unstar selected" title="Unstar selected" type="button" disabled={tools.busy || !tools.selected.some((message) => tools.starred.has(message.id))} onClick={() => tools.starSelection(false)}><Star size={17} fill="currentColor" /></button>
+        <button className="icon-button danger-text" aria-label="Delete selected" title="Delete selected" type="button"
+          disabled={tools.busy || !tools.selected.length || tools.selected.some((message) => message.senderId !== currentUser.id)}
+          onClick={tools.deleteSelection}><Trash2 size={17} /></button>
+        <button className="icon-button" aria-label="Exit selection" title="Exit selection" type="button" onClick={tools.clear}><X size={17} /></button>
+      </div>}
+      {selectedChat.expirationSeconds && <div className="expiration-strip">
+        <CalendarClock size={14} /> New messages disappear after {selectedChat.expirationSeconds < 86400
+          ? "1 hour" : selectedChat.expirationSeconds / 86400 + (selectedChat.expirationSeconds === 86400 ? " day" : " days")}
+      </div>}
+      {tools.modal?.kind === "forward" && <ForwardDialog messages={tools.modal.messages} chats={chats} user={currentUser}
+        onClose={tools.close} onForwarded={tools.forwarded} />}
+      {tools.modal?.kind === "delete" && <Dialog title={"Delete " + tools.modal.messages.length + " selected messages?"} onClose={tools.close}>
+        <p className="muted">These messages will be deleted for everyone in the conversation.</p>
+        <div className="dialog-actions">
+          <button className="btn-secondary" type="button" disabled={tools.busy} onClick={tools.close}>Cancel</button>
+          <button className="btn-secondary danger-text" type="button" disabled={tools.busy} onClick={() => void tools.removeSelection()}>Delete for everyone</button>
+        </div>
+      </Dialog>}
+      {scheduling && <ScheduleDialog key={selectedChat.id} chatId={selectedChat.id} draft={text} onClose={() => setScheduling(false)}
+        onScheduled={(content) => { if (content === text) onTextChange(""); }} />}
 
       {confirmBlock && <Dialog title={"Block " + display.title + "?"}
         description="This contact will no longer be able to message or call you." onClose={() => setConfirmBlock(false)}>
@@ -885,12 +948,20 @@ export function ChatWindow({
               {!search.searching && (index === 0 ||
                 new Date(filteredMessages[index - 1].createdAt).toDateString() !== new Date(message.createdAt).toDateString()) &&
                 <div className="timeline-day"><time dateTime={message.createdAt}>{formatDay(message.createdAt)}</time></div>}
-              <div data-message-id={message.id}>
+              <div data-message-id={message.id} className={tools.selecting ? "selectable-message" : undefined}>
+                {tools.selecting && !message.deletedForEveryone && <input type="checkbox"
+                  aria-label={"Select message " + message.id}
+                  checked={tools.selected.some((item) => item.id === message.id)}
+                  disabled={tools.selected.length >= tools.limit && !tools.selected.some((item) => item.id === message.id)}
+                  onChange={() => tools.toggle(message)} />}
                 <MessageBubble
                   message={message}
                   isMine={message.senderId === currentUser.id}
                   currentUserId={currentUser.id}
                   group={selectedChat.type === "GROUP"}
+                  starred={tools.starred.has(message.id)}
+                  canPin={selectedChat.type === "DIRECT" || membership?.role === "ADMIN"}
+                  onAction={(intent) => tools.action(intent, message)}
                   members={selectedChat.members}
                   onEdit={onEditMessage}
                   onDelete={onDeleteMessage}

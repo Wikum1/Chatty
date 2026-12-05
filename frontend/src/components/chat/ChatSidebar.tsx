@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef } from "react";
-import { Archive, ArchiveRestore, MessageCircle, Pin, PinOff, Search, SquarePen, Users, X } from "lucide-react";
+import { Archive, ArchiveRestore, Bell, MessageCircle, Pin, PinOff, Search, Sparkles, SquarePen, Star, Users, X } from "lucide-react";
 import { Avatar } from "@/components/common/Avatar";
 import { Brand } from "@/components/common/Brand";
 import { EmptyState, ListSkeleton } from "@/components/common/Feedback";
@@ -26,11 +26,15 @@ function previewTime(value: string) {
   return date.toDateString() === new Date().toDateString() ? messageTime.format(date) : messageDay.format(date);
 }
 
-export function WorkspaceNav({ currentUser, filter, onFilterChange, onSettings }: {
+export function WorkspaceNav({ currentUser, filter, onFilterChange, onSettings, onStarred, onNotifications, onStories, unread }: {
   currentUser: User;
   filter: ChatFilter;
   onFilterChange: (filter: ChatFilter) => void;
   onSettings: () => void;
+  onStarred: () => void;
+  onNotifications: () => void;
+  onStories: () => void;
+  unread: number;
 }) {
   return (
     <nav className="workspace-rail" aria-label="Chatty navigation">
@@ -42,6 +46,17 @@ export function WorkspaceNav({ currentUser, filter, onFilterChange, onSettings }
             <Icon size={20} strokeWidth={1.8} /><span>{label}</span>
           </button>
         ))}
+        <button type="button" className="rail-link" onClick={onStarred} aria-label="Starred messages" title="Starred messages">
+          <Star size={19} /><span>Stars</span>
+        </button>
+        <button type="button" className="rail-link notification-nav" onClick={onNotifications}
+          aria-label={unread > 0 ? "Notifications, " + unread + " unread" : "Notifications"} title="Notifications">
+          <Bell size={19} /><span>Alerts</span>
+          {unread > 0 && <span className="notification-dot" aria-hidden="true" />}
+        </button>
+        <button type="button" className="rail-link" onClick={onStories} aria-label="Status and stories" title="Status and stories">
+          <Sparkles size={19} /><span>Stories</span>
+        </button>
       </div>
       <div className="rail-account">
         <ThemeToggle />

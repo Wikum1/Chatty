@@ -9,12 +9,19 @@ export async function ensureChatMember(chatId: number, userId: number, db: Prism
 }
 
 export async function withChatLock<T>(chatId: number, action: (tx: Prisma.TransactionClient) => Promise<T>) {
+  return withChatLocks([chatId], action);
+}
+
+export async function withChatLocks<T>(chatIds: number[], action: (tx: Prisma.TransactionClient) => Promise<T>) {
+  const ids = [...new Set(chatIds)].sort((a, b) => a - b);
   return prisma.$transaction(async (tx) => {
     // Every membership change, message mutation, and chat publication takes this lock.
-    const rows = await tx.$queryRaw<{ id: number }[]>`SELECT id FROM Chat WHERE id = ${chatId} FOR UPDATE`;
-    if (!rows.length) throw new ApiError(404, "CHAT_NOT_FOUND", "Chat not found");
+    const rows = await tx.$queryRaw<{ id: number }[]>`
+      SELECT id FROM Chat WHERE id IN (${Prisma.join(ids)}) ORDER BY id FOR UPDATE
+    `;
+    if (rows.length !== ids.length) throw new ApiError(404, "CHAT_NOT_FOUND", "Chat not found");
     return action(tx);
-  });
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
 }
 
 export async function lockUserPair(tx: Prisma.TransactionClient, first: number, second: number) {

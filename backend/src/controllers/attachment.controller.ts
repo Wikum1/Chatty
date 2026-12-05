@@ -4,6 +4,7 @@ import { prisma } from "../prisma.js";
 import { legacyStoredPath, maxAttachmentBytes, resolveStoredFile } from "../services/attachment-storage.js";
 import { getAttachmentFormat } from "../services/attachment-format.js";
 import { ApiError } from "../utils/api-error.js";
+import { visibleMessages } from "../services/message.service.js";
 
 const attachmentFields = {
   storedPath: true,
@@ -46,15 +47,18 @@ export async function downloadAttachment(req: Request, res: Response, next: Next
   const message = await prisma.message.findFirst({
     where: {
       id: messageId,
-      deletedForEveryone: false,
+      ...visibleMessages(),
       type: { in: ["IMAGE", "AUDIO", "FILE"] },
       chat: { members: { some: { userId } } }
     },
-    select: { senderId: true, attachmentUrl: true, attachment: { select: attachmentFields } }
+    select: {
+      senderId: true, attachmentUrl: true, attachment: { select: attachmentFields },
+      sharedAttachment: { select: attachmentFields }
+    }
   });
   if (!message) throw unavailable();
 
-  const attachment = message.attachment ?? (message.attachmentUrl
+  const attachment = message.attachment ?? message.sharedAttachment ?? (message.attachmentUrl
     ? await getLegacyAttachment(message.attachmentUrl, message.senderId, messageId)
     : null);
   if (!attachment) throw unavailable();

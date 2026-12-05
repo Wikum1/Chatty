@@ -269,6 +269,36 @@ user sends it from the preview. Clearing browser storage clears local drafts
 and unsent items. Run `npm run test:messaging` with the dedicated test schema
 for the messaging regression suite.
 
+## Advanced messaging
+
+For an existing installation, take and verify a private database backup before
+applying the additive Milestone 5 update. Apply it after the earlier security
+and messaging updates and before starting this version of the API.
+
+```bash
+npx prisma db execute --schema prisma/schema.prisma --file prisma/updates/20261205_advanced_messaging.sql
+npx prisma generate
+```
+
+Forwarded attachments share a stored file. Each forwarded message has its own
+membership-checked media URL, and cleanup retains the file while a copy still
+uses it. Stars are personal. Both members of a direct chat can manage message
+pins and expiration. Group changes to those settings require an admin.
+
+The API processes scheduled messages and expiration while it is running. It
+catches up after a restart and checks chat membership and blocking again when
+a scheduled message is due. Disappearing-message timers apply to future sends.
+An expired attachment becomes unavailable through its message immediately.
+
+Browser notifications and sounds work while Chatty is open. The browser must
+grant notification permission on that device. Stories and statuses support
+text and expire after 24 hours. Session management lists active logins.
+An older login appears after its next authenticated HTTP request.
+
+Run `npm run test:advanced` from `backend` after generating the Prisma
+client and building. Use an isolated `chatty_attachment_test_*` database with
+the current schema.
+
 ## Useful Backend Routes
 
 ```txt
@@ -324,9 +354,8 @@ chat_updated
 - Image upload with Cloudinary
 - Voice message upload
 - Emoji picker package
-- Push notifications
+- Background push notifications
 - Full group chat UI modal
 - Message reply UI
 - Message reactions UI
-- Media gallery panel
 - Mobile app using React Native
