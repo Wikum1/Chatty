@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef } from "react";
-import { Archive, ArchiveRestore, Bell, MessageCircle, Pin, PinOff, Search, Sparkles, SquarePen, Star, Users, X } from "lucide-react";
+import { Archive, ArchiveRestore, Bell, MessageCircle, Phone, Pin, PinOff, Search, Sparkles, SquarePen, Star, Users, X } from "lucide-react";
 import { Avatar } from "@/components/common/Avatar";
 import { Brand } from "@/components/common/Brand";
 import { EmptyState, ListSkeleton } from "@/components/common/Feedback";
@@ -26,7 +26,7 @@ function previewTime(value: string) {
   return date.toDateString() === new Date().toDateString() ? messageTime.format(date) : messageDay.format(date);
 }
 
-export function WorkspaceNav({ currentUser, filter, onFilterChange, onSettings, onStarred, onNotifications, onStories, unread }: {
+export function WorkspaceNav({ currentUser, filter, onFilterChange, onSettings, onStarred, onNotifications, onStories, unread, onCalls, missedCalls }: {
   currentUser: User;
   filter: ChatFilter;
   onFilterChange: (filter: ChatFilter) => void;
@@ -35,6 +35,8 @@ export function WorkspaceNav({ currentUser, filter, onFilterChange, onSettings, 
   onNotifications: () => void;
   onStories: () => void;
   unread: number;
+  onCalls: () => void;
+  missedCalls: number;
 }) {
   return (
     <nav className="workspace-rail" aria-label="Chatty navigation">
@@ -56,6 +58,11 @@ export function WorkspaceNav({ currentUser, filter, onFilterChange, onSettings, 
         </button>
         <button type="button" className="rail-link" onClick={onStories} aria-label="Status and stories" title="Status and stories">
           <Sparkles size={19} /><span>Stories</span>
+        </button>
+        <button type="button" className="rail-link notification-nav" onClick={onCalls}
+          aria-label={missedCalls ? "Call history, " + missedCalls + " missed" : "Call history"} title="Call history">
+          <Phone size={19} /><span>Calls</span>
+          {missedCalls > 0 && <span className="notification-dot" aria-hidden="true" />}
         </button>
       </div>
       <div className="rail-account">

@@ -9,6 +9,8 @@ import { useSocket } from "@/contexts/SocketContext";
 import { useToast } from "@/contexts/ToastContext";
 import { WorkspaceSkeleton } from "@/components/common/Feedback";
 import { CallPanel } from "./CallPanel";
+import { useCalling } from "./useCalling";
+import { CallHistoryDialog, useMissedCalls } from "./CallHistoryDialog";
 import { ChatSidebar, WorkspaceNav, type ChatFilter } from "./ChatSidebar";
 import { ChatWindow } from "./ChatWindow";
 import { ConversationDetails, GroupDialog, ProfileDialog, type ProfileFields } from "./WorkspaceDialogs";
@@ -18,19 +20,6 @@ import { useMessageOutbox } from "./useMessageOutbox";
 import { StarredDialog, type ConversationTab } from "./AdvancedDialogs";
 import { AccountSettings, NotificationCenter, StoriesDialog } from "./AccountDialogs";
 import { useNotifications } from "./useNotifications";
-
-export type CallType = "voice" | "video";
-
-export type CallState = {
-  status: "calling" | "incoming" | "active";
-  type: CallType;
-  chatId: number;
-  peerUser: User | null;
-};
-
-const rtcConfig: RTCConfiguration = {
-  iceServers: [{ urls: "stun:stun.l.google.com:19302" }]
-};
 
 function getChatSortTime(chat: Chat) {
   return new Date(chat.latestMessage?.createdAt || chat.updatedAt || chat.createdAt).getTime();
@@ -50,20 +39,10 @@ export function ChatLayout() {
   const [search, setSearch] = useState("");
   const [typingText, setTypingText] = useState("");
   const [chatFilter, setChatFilter] = useState<ChatFilter>("chats");
-  const [dialog, setDialog] = useState<"profile" | "account" | "group" | "details" | "stars" | "notifications" | "stories" | null>(null);
+  const [dialog, setDialog] = useState<"profile" | "account" | "group" | "details" | "stars" | "notifications" | "stories" | "calls" | null>(null);
   const [initialTab, setInitialTab] = useState<ConversationTab>("about");
   const [chatPreferences, setChatPreferences] = useState<{ id: number; value: ChatPreferences } | null>(null);
-  const [callState, setCallState] = useState<CallState | null>(null);
-  const [localCallStream, setLocalCallStream] = useState<MediaStream | null>(null);
-  const [remoteCallStream, setRemoteCallStream] = useState<MediaStream | null>(null);
-  const [callMuted, setCallMuted] = useState(false);
-  const [callCameraOff, setCallCameraOff] = useState(false);
-  const [callScreenSharing, setCallScreenSharing] = useState(false);
   const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const peerConnectionRef = useRef<RTCPeerConnection | null>(null);
-  const pendingOfferRef = useRef<RTCSessionDescriptionInit | null>(null);
-  const cameraVideoTrackRef = useRef<MediaStreamTrack | null>(null);
-  const screenVideoTrackRef = useRef<MediaStreamTrack | null>(null);
   const chatsReloadTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const chatRequestRef = useRef(0);
   const lastTypingAt = useRef(0);
@@ -72,6 +51,9 @@ export function ChatLayout() {
   const selectedChatId = selectedChat?.id;
   const preferences = chatPreferences?.id === selectedChatId ? chatPreferences?.value ?? null : null;
   const notifications = useNotifications(user?.id, socket, chats, selectedChatId);
+  const { view: call, session: calling } = useCalling(socket, user?.id);
+  const missedCalls = useMissedCalls(socket, user?.id);
+  const peer = call && chats.find((chat) => chat.id === call.chatId)?.members.find((member) => member.userId === call.peerId)?.user;
 
   useEffect(() => {
     if (!selectedChatId || !token) return;
@@ -157,78 +139,6 @@ export function ChatLayout() {
     };
   }, []);
 
-  const findCallPeer = useCallback(
-    (chatId: number, peerUserId?: number) => {
-      const chat = chats.find((item) => item.id === chatId) ?? (selectedChat?.id === chatId ? selectedChat : null);
-      const member = chat?.members.find((item) => peerUserId ? item.userId === peerUserId : item.userId !== user?.id);
-      return member?.user || null;
-    },
-    [chats, selectedChat, user?.id]
-  );
-
-  const stopCallStreams = useCallback(() => {
-    localCallStream?.getTracks().forEach((track) => track.stop());
-    remoteCallStream?.getTracks().forEach((track) => track.stop());
-  }, [localCallStream, remoteCallStream]);
-
-  const cleanupCall = useCallback(() => {
-    peerConnectionRef.current?.close();
-    peerConnectionRef.current = null;
-    pendingOfferRef.current = null;
-    cameraVideoTrackRef.current = null;
-    screenVideoTrackRef.current?.stop();
-    screenVideoTrackRef.current = null;
-    stopCallStreams();
-    setLocalCallStream(null);
-    setRemoteCallStream(null);
-    setCallState(null);
-    setCallMuted(false);
-    setCallCameraOff(false);
-    setCallScreenSharing(false);
-  }, [stopCallStreams]);
-
-  function replaceOutgoingVideoTrack(track: MediaStreamTrack | null) {
-    const sender = peerConnectionRef.current
-      ?.getSenders()
-      .find((item) => item.track?.kind === "video");
-
-    if (sender) void sender.replaceTrack(track);
-  }
-
-  function rebuildLocalPreview(videoTrack: MediaStreamTrack | null) {
-    setLocalCallStream((current) => {
-      if (!current) return current;
-      const audioTracks = current.getAudioTracks();
-      return new MediaStream(videoTrack ? [...audioTracks, videoTrack] : audioTracks);
-    });
-  }
-
-  const createPeerConnection = useCallback(
-    (chatId: number) => {
-      const connection = new RTCPeerConnection(rtcConfig);
-
-      connection.onicecandidate = (event) => {
-        if (event.candidate && socket) {
-          socket.emit("call_ice_candidate", { chatId, candidate: event.candidate });
-        }
-      };
-
-      connection.ontrack = (event) => {
-        setRemoteCallStream(event.streams[0]);
-      };
-
-      connection.onconnectionstatechange = () => {
-        if (["failed", "disconnected", "closed"].includes(connection.connectionState)) {
-          setCallState((current) => (current?.chatId === chatId ? null : current));
-        }
-      };
-
-      peerConnectionRef.current = connection;
-      return connection;
-    },
-    [socket]
-  );
-
   const reloadChatList = useCallback(() => {
     setListStatus("loading");
     void loadChats().catch((error: unknown) => {
@@ -305,77 +215,6 @@ export function ChatLayout() {
       window.removeEventListener("online", reconnect);
     };
   }, [socket, selectedChatId, user?.id, scheduleLoadChats, handleAccessLost]);
-
-  useEffect(() => {
-    if (!socket) return;
-    const activeSocket = socket;
-
-    function handleCallOffer(payload: {
-      chatId: number;
-      fromUserId: number;
-      type: CallType;
-      offer: RTCSessionDescriptionInit;
-    }) {
-      if (peerConnectionRef.current || callState) {
-        activeSocket.emit("call_reject", { chatId: payload.chatId });
-        return;
-      }
-
-      pendingOfferRef.current = payload.offer;
-      const incomingChat = chats.find((chat) => chat.id === payload.chatId);
-      if (incomingChat) selectChat(incomingChat);
-      setCallState({
-        status: "incoming",
-        type: payload.type,
-        chatId: payload.chatId,
-        peerUser: findCallPeer(payload.chatId, payload.fromUserId)
-      });
-    }
-
-    async function handleCallAnswer(payload: { chatId: number; answer: RTCSessionDescriptionInit }) {
-      const connection = peerConnectionRef.current;
-      if (!connection || callState?.chatId !== payload.chatId) return;
-
-      await connection.setRemoteDescription(new RTCSessionDescription(payload.answer));
-      setCallState((current) => (current?.chatId === payload.chatId ? { ...current, status: "active" } : current));
-    }
-
-    async function handleIceCandidate(payload: { chatId: number; candidate: RTCIceCandidateInit }) {
-      const connection = peerConnectionRef.current;
-      if (!connection || callState?.chatId !== payload.chatId || !payload.candidate) return;
-
-      try {
-        await connection.addIceCandidate(new RTCIceCandidate(payload.candidate));
-      } catch {
-        // Candidate can arrive after a peer closes the call.
-      }
-    }
-
-    function handleCallRejected(payload: { chatId: number }) {
-      if (callState?.chatId !== payload.chatId) return;
-      setError("Call declined");
-      cleanupCall();
-    }
-
-    function handleCallEnded(payload: { chatId: number }) {
-      if (callState?.chatId !== payload.chatId) return;
-      cleanupCall();
-    }
-
-    activeSocket.on("call_offer", handleCallOffer);
-    activeSocket.on("call_answer", handleCallAnswer);
-    activeSocket.on("call_ice_candidate", handleIceCandidate);
-    activeSocket.on("call_rejected", handleCallRejected);
-    activeSocket.on("call_ended", handleCallEnded);
-
-    return () => {
-      activeSocket.off("call_offer", handleCallOffer);
-      activeSocket.off("call_answer", handleCallAnswer);
-      activeSocket.off("call_ice_candidate", handleIceCandidate);
-      activeSocket.off("call_rejected", handleCallRejected);
-      activeSocket.off("call_ended", handleCallEnded);
-    };
-  }, [socket, callState, chats, cleanupCall, findCallPeer, selectChat, setError]);
 
   async function startDirectChat(userId: number) {
     try {
@@ -526,152 +365,6 @@ export function ChatLayout() {
     notify("Profile saved", "success");
   }
 
-  async function startCall(type: CallType) {
-    if (!socket || !selectedChat || selectedChat.type !== "DIRECT") {
-      setError("Calls are available in direct chats only");
-      return;
-    }
-
-    if (callState) {
-      setError("You already have a call in progress");
-      return;
-    }
-
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: true,
-        video: type === "video"
-      });
-      const connection = createPeerConnection(selectedChat.id);
-
-      stream.getTracks().forEach((track) => connection.addTrack(track, stream));
-      cameraVideoTrackRef.current = stream.getVideoTracks()[0] || null;
-      setLocalCallStream(stream);
-
-      const offer = await connection.createOffer();
-      await connection.setLocalDescription(offer);
-
-      const peerUser = selectedChat.members.find((member) => member.userId !== user?.id)?.user || null;
-      setCallState({ status: "calling", type, chatId: selectedChat.id, peerUser });
-
-      socket.emit(
-        "call_offer",
-        { chatId: selectedChat.id, type, offer },
-        (response: { ok: boolean }) => {
-          if (!response.ok) {
-            setError("Could not start call");
-            cleanupCall();
-          }
-        }
-      );
-    } catch {
-      setError("Camera or microphone permission is needed for calls");
-      cleanupCall();
-    }
-  }
-
-  async function acceptCall() {
-    if (!socket || !callState || callState.status !== "incoming" || !pendingOfferRef.current) return;
-
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: true,
-        video: callState.type === "video"
-      });
-      const connection = createPeerConnection(callState.chatId);
-
-      stream.getTracks().forEach((track) => connection.addTrack(track, stream));
-      cameraVideoTrackRef.current = stream.getVideoTracks()[0] || null;
-      setLocalCallStream(stream);
-
-      await connection.setRemoteDescription(new RTCSessionDescription(pendingOfferRef.current));
-      const answer = await connection.createAnswer();
-      await connection.setLocalDescription(answer);
-
-      socket.emit("call_answer", { chatId: callState.chatId, answer });
-      pendingOfferRef.current = null;
-      setCallState((current) => (current ? { ...current, status: "active" } : current));
-    } catch {
-      setError("Camera or microphone permission is needed to answer");
-      socket.emit("call_reject", { chatId: callState.chatId });
-      cleanupCall();
-    }
-  }
-
-  function rejectCall() {
-    if (socket && callState) socket.emit("call_reject", { chatId: callState.chatId });
-    cleanupCall();
-  }
-
-  function endCall() {
-    if (socket && callState) socket.emit("call_end", { chatId: callState.chatId });
-    cleanupCall();
-  }
-
-  function toggleCallMute() {
-    setLocalCallStream((stream) => {
-      stream?.getAudioTracks().forEach((track) => {
-        track.enabled = callMuted;
-      });
-      return stream;
-    });
-    setCallMuted((muted) => !muted);
-  }
-
-  function toggleCallCamera() {
-    if (callState?.type !== "video" || callScreenSharing) return;
-
-    setLocalCallStream((stream) => {
-      stream?.getVideoTracks().forEach((track) => {
-        track.enabled = callCameraOff;
-      });
-      return stream;
-    });
-    setCallCameraOff((off) => !off);
-  }
-
-  async function stopScreenShare() {
-    if (!callScreenSharing && !screenVideoTrackRef.current) return;
-
-    screenVideoTrackRef.current?.stop();
-    screenVideoTrackRef.current = null;
-
-    const cameraTrack = cameraVideoTrackRef.current;
-    if (cameraTrack) {
-      cameraTrack.enabled = !callCameraOff;
-    }
-
-    replaceOutgoingVideoTrack(cameraTrack);
-    rebuildLocalPreview(cameraTrack);
-    setCallScreenSharing(false);
-  }
-
-  async function toggleScreenShare() {
-    if (callState?.type !== "video" || callState.status !== "active") return;
-
-    if (callScreenSharing) {
-      await stopScreenShare();
-      return;
-    }
-
-    try {
-      const displayStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
-      const screenTrack = displayStream.getVideoTracks()[0];
-      if (!screenTrack) return;
-
-      screenVideoTrackRef.current = screenTrack;
-      replaceOutgoingVideoTrack(screenTrack);
-      rebuildLocalPreview(screenTrack);
-      setCallScreenSharing(true);
-
-      screenTrack.onended = () => {
-        void stopScreenShare();
-      };
-    } catch {
-      setError("Screen sharing could not start");
-    }
-  }
-
   const filteredChats = useMemo(() => {
     if (!user) return [];
     return [...chats]
@@ -715,7 +408,8 @@ export function ChatLayout() {
       <div className="workspace-frame" data-conversation-open={!!selectedChat}>
         <WorkspaceNav currentUser={user} filter={chatFilter} onFilterChange={setChatFilter} onSettings={() => setDialog("profile")}
           onStarred={() => setDialog("stars")} onNotifications={() => setDialog("notifications")}
-          onStories={() => setDialog("stories")} unread={notifications.unread} />
+          onStories={() => setDialog("stories")} unread={notifications.unread}
+          onCalls={() => setDialog("calls")} missedCalls={missedCalls} />
           <ChatSidebar
             currentUser={user}
             chats={filteredChats}
@@ -767,13 +461,16 @@ export function ChatLayout() {
           onBackToChats={closeChat}
           onOpenDetails={() => openDetails("about")}
           onOpenPins={() => openDetails("pins")}
-          callBusy={!!callState}
-          onStartCall={startCall}
+          callBusy={!!call}
+          onStartCall={(mode) => {
+            if (!selectedChat || selectedChat.type !== "DIRECT") return;
+            const peer = selectedChat.members.find((member) => member.userId !== user.id);
+            if (peer) void calling.current?.start(selectedChat.id, peer.userId, mode);
+          }}
         />
       </div>
-      {callState && <CallPanel key={callState.chatId} call={callState} localStream={localCallStream} remoteStream={remoteCallStream}
-        muted={callMuted} cameraOff={callCameraOff} sharing={callScreenSharing} onAccept={acceptCall} onDecline={rejectCall}
-        onHangUp={endCall} onMute={toggleCallMute} onCamera={toggleCallCamera} onShare={toggleScreenShare} />}
+      {call && calling.current && <CallPanel key={call.id} call={call} session={calling.current} peer={peer || undefined} />}
+      {dialog === "calls" && <CallHistoryDialog user={user} onClose={() => setDialog(null)} onOpen={openChat} />}
       {dialog === "profile" && <ProfileDialog user={user} onSave={updateProfile} onLogout={logout}
         onClose={() => setDialog(null)} onAccountSettings={() => setDialog("account")} />}
       {dialog === "account" && <AccountSettings preferences={notifications.preferences} onSave={notifications.save} onClose={() => setDialog(null)} />}

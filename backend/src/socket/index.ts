@@ -3,7 +3,7 @@ import { Server } from "socket.io";
 import { z } from "zod";
 import { config } from "../config.js";
 import { prisma } from "../prisma.js";
-import { authorizeChatAction, ensureChatMember, withChatLock } from "../services/chat-access.js";
+import { ensureChatMember, withChatLock } from "../services/chat-access.js";
 import { createMessage, deleteMessageForEveryone, editMessage } from "../services/message.service.js";
 import { recordReceipts } from "../services/message-receipts.service.js";
 import { ApiError, asApiError } from "../utils/api-error.js";
@@ -11,27 +11,13 @@ import { assertSessionActive, verifyToken, type JwtPayload } from "../utils/jwt.
 import { editMessageInput, receiptInput, sendMessageInput } from "../utils/message-input.js";
 import { requestBudget } from "../utils/rate-limit.js";
 import { entityId } from "../utils/request-input.js";
-import { bindRealtime, chatRoom, emitToUser, publishChat, publishMessage, publishPresence, publishReceipts, sessionRoom, userRoom } from "./realtime.js";
+import { bindRealtime, chatRoom, publishChat, publishMessage, publishPresence, publishReceipts, sessionRoom, userRoom } from "./realtime.js";
+import { createCalling, type CallingTimeouts } from "./calling.js";
+import { callFinish, callIdentity, callResume, callSignal, callStart } from "./call-input.js";
 
 const chatInput = z.object({ chatId: entityId });
 const messageInput = z.object({ messageId: entityId });
-const offerInput = chatInput.extend({
-  type: z.enum(["voice", "video"]),
-  offer: z.object({ type: z.literal("offer"), sdp: z.string().min(1).max(60000) })
-});
-const answerInput = chatInput.extend({
-  answer: z.object({ type: z.literal("answer"), sdp: z.string().min(1).max(60000) })
-});
-const candidateInput = chatInput.extend({
-  candidate: z.object({
-    candidate: z.string().max(4096),
-    sdpMid: z.string().max(100).nullish(),
-    sdpMLineIndex: z.number().int().min(0).max(65535).nullish(),
-    usernameFragment: z.string().max(256).nullish()
-  })
-});
-
-export function initSocket(server: HttpServer) {
+export function initSocket(server: HttpServer, callingTimeouts?: CallingTimeouts) {
   const online = new Map<number, Set<string>>();
   const presenceWrites = new Map<number, Promise<void>>();
   const handshakeBudget = requestBudget(80, 60000);
@@ -46,7 +32,8 @@ export function initSocket(server: HttpServer) {
       callback(allowed ? null : "Connection rejected", allowed);
     }
   });
-  bindRealtime(io);
+  const calling = createCalling(io, callingTimeouts);
+  bindRealtime(io, calling.block);
 
   function refreshPresence(userId: number) {
     const next = (presenceWrites.get(userId) ?? Promise.resolve()).then(async () => {
@@ -155,21 +142,14 @@ export function initSocket(server: HttpServer) {
       return { message };
     });
 
-    function onSignal<T extends { chatId: number }>(event: string, schema: z.ZodType<T>, notification = event) {
-      onEvent(event, schema, async (payload) => {
-        await withChatLock(payload.chatId, async (tx) => {
-          const peerId = await authorizeChatAction(tx, payload.chatId, userId, true);
-          emitToUser(peerId!, notification, { ...payload, fromUserId: userId });
-        });
-      });
-    }
-    onSignal("call_offer", offerInput);
-    onSignal("call_answer", answerInput);
-    onSignal("call_ice_candidate", candidateInput);
-    onSignal("call_reject", chatInput, "call_rejected");
-    onSignal("call_end", chatInput, "call_ended");
+    onEvent("call:start", callStart, (input) => calling.start(socket, input));
+    onEvent("call:accept", callIdentity, (input) => calling.accept(socket, input));
+    onEvent("call:resume", callResume, (input) => calling.resume(socket, input));
+    onEvent("call:end", callFinish, (input) => calling.end(socket, input));
+    onEvent("call:signal", callSignal, (input) => calling.signal(socket, input));
 
-    socket.on("disconnect", () => {
+    socket.on("disconnect", (reason) => {
+      calling.disconnected(socket, reason);
       clearTimeout(expiryTimer);
       connections.delete(socket.id);
       if (connections.size) return;
@@ -182,6 +162,7 @@ export function initSocket(server: HttpServer) {
     }).catch(() => socket.disconnect(true));
   });
   return Object.assign(io, {
+    drainCalls: calling.close,
     async drainPresence() {
       await Promise.all(presenceWrites.values());
     }

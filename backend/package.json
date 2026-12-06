@@ -11,6 +11,7 @@
     "test:security": "node --test test/security.test.mjs",
     "test:messaging": "node --test test/messaging.test.mjs",
     "test:advanced": "node --test test/advanced-messaging.test.mjs",
+    "test:calling": "node --test test/calling.test.mjs",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "prisma:studio": "prisma studio"

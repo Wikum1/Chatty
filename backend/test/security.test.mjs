@@ -30,6 +30,7 @@ test("authorization, atomic voting, rate limits, and session security", { timeou
   const sockets = [];
   t.after(async () => {
     sockets.forEach((socket) => socket.disconnect());
+    await hub.drainCalls();
     await hub.close();
     await hub.drainPresence();
     await prisma.$disconnect();
@@ -106,7 +107,7 @@ test("authorization, atomic voting, rate limits, and session security", { timeou
     await request(`/chats/${group.id}/members`, {
       method: "POST", token: bob.token, body: { userId: outsider.user.id }, status: 403
     });
-    const offer = await send(aliceSocket, "call_offer", { chatId: group.id, type: "voice", offer: { type: "offer", sdp: "v=0" } });
+    const offer = await send(aliceSocket, "call:start", { chatId: group.id, mode: "voice", id: randomUUID(), device: randomUUID() });
     assert.equal(offer.code, "DIRECT_CHAT_REQUIRED");
 
     const { data: { message: owned } } = await sendRest(bob, group.id, "Member's earlier message");
@@ -185,19 +186,24 @@ test("authorization, atomic voting, rate limits, and session security", { timeou
     const presented = groupHistory.data.messages.find(({ id }) => id === legacyReply.id);
     assert.equal(presented.replyToId, null);
     assert.equal(presented.replyTo, null);
-    const offer = { chatId: chat.id, type: "voice", offer: { type: "offer", sdp: "v=0" } };
-    const ring = event(bobFirst, "call_offer");
-    assert.equal((await send(aliceSocket, "call_offer", offer)).ok, true);
-    assert.equal((await ring)[0].fromUserId, alice.user.id);
-    const ended = event(bobFirst, "call_ended");
+    const offer = { chatId: chat.id, mode: "voice", id: randomUUID(), device: randomUUID() };
+    const ring = event(bobFirst, "call:state");
+    assert.equal((await send(aliceSocket, "call:start", offer)).ok, true);
+    assert.equal((await ring)[0].peerId, alice.user.id);
+    assert.equal((await ring)[0].status, "incoming");
+    const ended = event(bobFirst, "call:finished");
     await request(`/users/block/${bob.user.id}`, { method: "POST", token: alice.token });
-    assert.equal((await ended)[0].chatId, chat.id);
+    const [finished] = await ended;
+    assert.equal(finished.chatId, chat.id);
+    assert.equal(finished.outcome, "blocked");
     assert.equal((await sendRest(alice, chat.id, "Blocked", 403)).data.code, "INTERACTION_BLOCKED");
     assert.equal((await send(bobFirst, "send_message", { chatId: chat.id, content: "Blocked" })).code, "INTERACTION_BLOCKED");
     assert.equal((await send(aliceSocket, "typing", { chatId: chat.id })).code, "INTERACTION_BLOCKED");
-    assert.equal((await send(bobFirst, "call_offer", offer)).code, "INTERACTION_BLOCKED");
-    assert.equal((await send(aliceSocket, "call_answer", { chatId: chat.id, answer: { type: "answer", sdp: "v=0" } })).code, "INTERACTION_BLOCKED");
-    assert.equal((await send(bobFirst, "call_ice_candidate", { chatId: chat.id, candidate: { candidate: "" } })).code, "INTERACTION_BLOCKED");
+    assert.equal((await send(bobFirst, "call:start", { ...offer, id: randomUUID() })).code, "INTERACTION_BLOCKED");
+    assert.equal((await send(aliceSocket, "call:signal", { id: offer.id, device: offer.device, kind: "answer", generation: 1, sdp: "v=0" })).code, "CALL_NOT_FOUND");
+    assert.equal((await send(bobFirst, "call:signal", {
+      id: offer.id, device: randomUUID(), kind: "candidate", generation: 1, candidate: { candidate: "candidate:fixture" }
+    })).code, "CALL_NOT_FOUND");
     await react(bob, message.id, "👍", 403);
     const old = await request(`/messages/${chat.id}`, { token: bob.token });
     assert.equal(old.data.messages.length, 1);

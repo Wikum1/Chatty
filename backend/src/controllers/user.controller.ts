@@ -4,7 +4,7 @@ import { prisma } from "../prisma.js";
 import { lockUserPair } from "../services/chat-access.js";
 import { ApiError } from "../utils/api-error.js";
 import { pathId, webUrl } from "../utils/request-input.js";
-import { publishChat } from "../socket/realtime.js";
+import { publishChat, stopBlockedCall } from "../socket/realtime.js";
 import { publicProfile, publicUserFields } from "../services/profile-visibility.js";
 
 export async function searchUsers(req: Request, res: Response) {
@@ -66,11 +66,13 @@ export async function blockUser(req: Request, res: Response) {
       select: { id: true }
     });
   });
-  await Promise.all(chats.map(({ id: chatId }) => publishChat(chatId, [
-    { event: "call_ended", payload: { chatId } },
-    { event: "stop_typing", payload: { chatId, userId: blockerId } },
-    { event: "stop_typing", payload: { chatId, userId: blockedId } }
-  ])));
+  await Promise.all(chats.map(({ id: chatId }) => {
+    stopBlockedCall(chatId, blockerId);
+    return publishChat(chatId, [
+      { event: "stop_typing", payload: { chatId, userId: blockerId } },
+      { event: "stop_typing", payload: { chatId, userId: blockedId } }
+    ]);
+  }));
 
   return res.json({ message: "User blocked" });
 }

@@ -5,11 +5,16 @@ import { messageInclude, presentMessage } from "../services/message.service.js";
 import { prisma } from "../prisma.js";
 
 let io: Server | undefined;
+let terminateBlockedCall: ((chatId: number, actorId: number) => void) | undefined;
 
-export function bindRealtime(server: Server) {
+export function bindRealtime(server: Server, onBlock?: (chatId: number, actorId: number) => void) {
   io = server;
+  terminateBlockedCall = onBlock;
 }
 
+export function stopBlockedCall(chatId: number, actorId: number) {
+  terminateBlockedCall?.(chatId, actorId);
+}
 export const userRoom = (userId: number) => `user:${userId}`;
 export const chatRoom = (chatId: number) => `chat:${chatId}`;
 export const sessionRoom = (sessionHash: string) => `session:${sessionHash}`;

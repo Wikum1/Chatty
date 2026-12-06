@@ -15,6 +15,7 @@ server.listen(config.port, () => {
 
 async function shutdown() {
   await stopMaintenance();
+  await io.drainCalls();
   await io.close();
   await io.drainPresence();
   await prisma.$disconnect();

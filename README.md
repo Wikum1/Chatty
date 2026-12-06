@@ -299,6 +299,14 @@ Run `npm run test:advanced` from `backend` after generating the Prisma
 client and building. Use an isolated `chatty_attachment_test_*` database with
 the current schema.
 
+## Voice and video calls
+
+Chatty supports one-to-one calls with an authenticated signaling lifecycle and
+private call history. See [calling architecture and deployment](docs/calling.md)
+for the additive migration, ICE server settings, and the group calling plan.
+Run `npm run test:calling` from `backend` after building against the current
+isolated test schema.
+
 ## Useful Backend Routes
 
 ```txt

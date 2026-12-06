@@ -49,17 +49,19 @@ model User {
   updatedAt            DateTime     @updatedAt
   attachments          Attachment[]
 
-  chatMembers  ChatMember[]
-  sentMessages Message[]          @relation("SentMessages")
-  createdChats Chat[]             @relation("CreatedChats")
-  receipts     MessageReceipt[]
-  reactions    Reaction[]
-  blockedUsers Block[]            @relation("Blocker")
-  blockedBy    Block[]            @relation("Blocked")
-  starred      MessageStar[]
-  schedules    ScheduledMessage[]
-  sessions     ActiveSession[]
-  stories      Story[]
+  chatMembers   ChatMember[]
+  sentMessages  Message[]          @relation("SentMessages")
+  createdChats  Chat[]             @relation("CreatedChats")
+  receipts      MessageReceipt[]
+  reactions     Reaction[]
+  blockedUsers  Block[]            @relation("Blocker")
+  blockedBy     Block[]            @relation("Blocked")
+  starred       MessageStar[]
+  schedules     ScheduledMessage[]
+  sessions      ActiveSession[]
+  stories       Story[]
+  outgoingCalls CallRecord[]       @relation("OutgoingCalls")
+  incomingCalls CallRecord[]       @relation("IncomingCalls")
 }
 
 model Chat {
@@ -79,6 +81,7 @@ model Chat {
   members       ChatMember[]
   messages      Message[]          @relation("ChatMessages")
   schedules     ScheduledMessage[]
+  callRecords   CallRecord[]
 
   @@index([createdById])
   @@index([latestMessageId])
@@ -267,4 +270,25 @@ model ActiveSession {
 
   @@index([userId, expiresAt])
   @@index([expiresAt])
+}
+
+model CallRecord {
+  id           String    @id @db.Char(36)
+  chatId       Int
+  callerId     Int
+  calleeId     Int
+  mode         String    @db.VarChar(8)
+  outcome      String    @db.VarChar(16)
+  startedAt    DateTime
+  connectedAt  DateTime?
+  endedAt      DateTime
+  missedSeenAt DateTime?
+  chat         Chat      @relation(fields: [chatId], references: [id], onDelete: Cascade)
+  caller       User      @relation("OutgoingCalls", fields: [callerId], references: [id], onDelete: Cascade)
+  callee       User      @relation("IncomingCalls", fields: [calleeId], references: [id], onDelete: Cascade)
+
+  @@index([chatId])
+  @@index([callerId, endedAt, id])
+  @@index([calleeId, endedAt, id])
+  @@index([calleeId, outcome, missedSeenAt])
 }

@@ -4,6 +4,7 @@ import { config } from "./config.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 import { authRouter } from "./routes/auth.routes.js";
 import { chatRouter } from "./routes/chat.routes.js";
+import { callRouter } from "./routes/call.routes.js";
 import { messageRouter } from "./routes/message.routes.js";
 import { mediaRouter } from "./routes/media.routes.js";
 import { uploadRouter } from "./routes/upload.routes.js";
@@ -30,6 +31,7 @@ app.get("/health", (_req, res) => {
 app.use("/api/auth", authRouter);
 app.use("/api/users", userRouter);
 app.use("/api/chats", chatRouter);
+app.use("/api/calls", callRouter);
 app.use("/api/messages", messageRouter);
 
 app.use("/api", (_req, _res, next) => next(new ApiError(404, "NOT_FOUND", "Route not found")));
