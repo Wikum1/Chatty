@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef } from "react";
-import { Archive, ArchiveRestore, Bell, MessageCircle, Phone, Pin, PinOff, Search, Sparkles, SquarePen, Star, Users, X } from "lucide-react";
+import { Archive, ArchiveRestore, Bell, Bot, MessageCircle, Phone, Pin, PinOff, Search, Sparkles, SquarePen, Star, Users, X } from "lucide-react";
 import { Avatar } from "@/components/common/Avatar";
 import { Brand } from "@/components/common/Brand";
 import { EmptyState, ListSkeleton } from "@/components/common/Feedback";
@@ -26,7 +26,7 @@ function previewTime(value: string) {
   return date.toDateString() === new Date().toDateString() ? messageTime.format(date) : messageDay.format(date);
 }
 
-export function WorkspaceNav({ currentUser, filter, onFilterChange, onSettings, onStarred, onNotifications, onStories, unread, onCalls, missedCalls }: {
+export function WorkspaceNav({ currentUser, filter, onFilterChange, onSettings, onStarred, onNotifications, onStories, unread, onCalls, missedCalls, onAssistant }: {
   currentUser: User;
   filter: ChatFilter;
   onFilterChange: (filter: ChatFilter) => void;
@@ -37,6 +37,7 @@ export function WorkspaceNav({ currentUser, filter, onFilterChange, onSettings, 
   unread: number;
   onCalls: () => void;
   missedCalls: number;
+  onAssistant: () => void;
 }) {
   return (
     <nav className="workspace-rail" aria-label="Chatty navigation">
@@ -63,6 +64,9 @@ export function WorkspaceNav({ currentUser, filter, onFilterChange, onSettings, 
           aria-label={missedCalls ? "Call history, " + missedCalls + " missed" : "Call history"} title="Call history">
           <Phone size={19} /><span>Calls</span>
           {missedCalls > 0 && <span className="notification-dot" aria-hidden="true" />}
+        </button>
+        <button type="button" className="rail-link" onClick={onAssistant} aria-label="AI Assistant" title="AI Assistant">
+          <Bot size={19} /><span>AI</span>
         </button>
       </div>
       <div className="rail-account">

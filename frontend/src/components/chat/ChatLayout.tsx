@@ -13,6 +13,7 @@ import { useCalling } from "./useCalling";
 import { CallHistoryDialog, useMissedCalls } from "./CallHistoryDialog";
 import { ChatSidebar, WorkspaceNav, type ChatFilter } from "./ChatSidebar";
 import { ChatWindow } from "./ChatWindow";
+import { AiAssistantDialog } from "./AiDialogs";
 import { ConversationDetails, GroupDialog, ProfileDialog, type ProfileFields } from "./WorkspaceDialogs";
 import { useChatDraft } from "./useChatDraft";
 import { useChatTimeline } from "./useChatTimeline";
@@ -39,7 +40,7 @@ export function ChatLayout() {
   const [search, setSearch] = useState("");
   const [typingText, setTypingText] = useState("");
   const [chatFilter, setChatFilter] = useState<ChatFilter>("chats");
-  const [dialog, setDialog] = useState<"profile" | "account" | "group" | "details" | "stars" | "notifications" | "stories" | "calls" | null>(null);
+  const [dialog, setDialog] = useState<"profile" | "account" | "group" | "details" | "stars" | "notifications" | "stories" | "calls" | "assistant" | null>(null);
   const [initialTab, setInitialTab] = useState<ConversationTab>("about");
   const [chatPreferences, setChatPreferences] = useState<{ id: number; value: ChatPreferences } | null>(null);
   const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -409,7 +410,7 @@ export function ChatLayout() {
         <WorkspaceNav currentUser={user} filter={chatFilter} onFilterChange={setChatFilter} onSettings={() => setDialog("profile")}
           onStarred={() => setDialog("stars")} onNotifications={() => setDialog("notifications")}
           onStories={() => setDialog("stories")} unread={notifications.unread}
-          onCalls={() => setDialog("calls")} missedCalls={missedCalls} />
+          onCalls={() => setDialog("calls")} missedCalls={missedCalls} onAssistant={() => setDialog("assistant")} />
           <ChatSidebar
             currentUser={user}
             chats={filteredChats}
@@ -471,6 +472,7 @@ export function ChatLayout() {
       </div>
       {call && calling.current && <CallPanel key={call.id} call={call} session={calling.current} peer={peer || undefined} />}
       {dialog === "calls" && <CallHistoryDialog user={user} onClose={() => setDialog(null)} onOpen={openChat} />}
+      {dialog === "assistant" && <AiAssistantDialog key={user.id} userId={user.id} onClose={() => setDialog(null)} />}
       {dialog === "profile" && <ProfileDialog user={user} onSave={updateProfile} onLogout={logout}
         onClose={() => setDialog(null)} onAccountSettings={() => setDialog("account")} />}
       {dialog === "account" && <AccountSettings preferences={notifications.preferences} onSave={notifications.save} onClose={() => setDialog(null)} />}

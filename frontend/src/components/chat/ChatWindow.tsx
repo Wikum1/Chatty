@@ -30,6 +30,7 @@ import {
   ShieldX,
   Smile,
   SmilePlus,
+  Sparkles,
   User as UserIcon,
   Video,
   X,
@@ -49,6 +50,8 @@ import type { QueuedMessage } from "@/lib/messageQueue";
 import { ForwardDialog } from "./AdvancedDialogs";
 import { useMessageTools } from "./useMessageTools";
 import { ScheduleDialog } from "./ScheduleDialog";
+import { AiTaskDialog } from "./AiDialogs";
+import { aiTextLimit } from "@/lib/ai";
 
 type Props = {
   currentUser: User;
@@ -179,6 +182,7 @@ export function ChatWindow({
   const [dragging, setDragging] = useState(false);
   const [confirmBlock, setConfirmBlock] = useState(false);
   const [scheduling, setScheduling] = useState(false);
+  const [writing, setWriting] = useState<{ chatId: number; source: string } | null>(null);
   const dragDepth = useRef(0);
   const fileBatches = useRef(new Set<number>());
   const moreTrigger = useRef<HTMLButtonElement>(null);
@@ -267,6 +271,7 @@ export function ChatWindow({
       setDragging(false);
       dragDepth.current = 0;
       setConfirmBlock(false);
+      setWriting(null);
       setScheduling(false);
       clearSelection();
       setContactForm({ name: "", phone: "", email: "" });
@@ -559,7 +564,7 @@ export function ChatWindow({
       onDragEnter={(event) => handleDrag(event, "enter")} onDragOver={(event) => handleDrag(event, "over")}
       onDragLeave={(event) => handleDrag(event, "leave")} onDrop={(event) => handleDrag(event, "drop")}
       onKeyDown={(event) => {
-        if (event.key !== "Escape" || toolPanel || confirmBlock || scheduling || tools.modal) return;
+        if (event.key !== "Escape" || toolPanel || confirmBlock || scheduling || writing?.chatId === chatId || tools.modal) return;
         if (moreOpen) { setMoreOpen(false); moreTrigger.current?.focus(); }
         else if (attachMenuOpen) { setAttachMenuOpen(false); attachTrigger.current?.focus(); }
         else if (searchOpen) { setMessageQuery(""); setSearchOpen(false); searchTrigger.current?.focus(); }
@@ -642,6 +647,8 @@ export function ChatWindow({
       </Dialog>}
       {scheduling && <ScheduleDialog key={selectedChat.id} chatId={selectedChat.id} draft={text} onClose={() => setScheduling(false)}
         onScheduled={(content) => { if (content === text) onTextChange(""); }} />}
+      {writing?.chatId === selectedChat.id && <AiTaskDialog kind="write" source={writing.source} currentDraft={text}
+        onReplaceDraft={(replacement) => { if (text === writing.source) onTextChange(replacement); }} onClose={() => setWriting(null)} />}
 
       {confirmBlock && <Dialog title={"Block " + display.title + "?"}
         description="This contact will no longer be able to message or call you." onClose={() => setConfirmBlock(false)}>
@@ -966,6 +973,11 @@ export function ChatWindow({
                   onEdit={onEditMessage}
                   onDelete={onDeleteMessage}
                   onReact={onReactToMessage}
+                  draftLength={text.length}
+                  onAddAiReply={(reply) => {
+                    const updated = text ? `${text}\n${reply}` : reply;
+                    if (updated.length <= aiTextLimit) onTextChange(updated);
+                  }}
                 />
               </div>
             </Fragment>
@@ -1065,6 +1077,12 @@ export function ChatWindow({
                 if (!uploading) onSend();
               }
             }} className="composer-input" placeholder="Type a message" />
+
+          {text.trim() && <button type="button" className="icon-button" aria-label="Writing Assistant"
+            title={text.length > aiTextLimit ? "Writing Assistant supports drafts up to 4,000 characters" : "Writing Assistant"}
+            disabled={text.length > aiTextLimit} onClick={() => setWriting({ chatId: selectedChat.id, source: text })}>
+            <Sparkles size={19} />
+          </button>}
 
           {text.trim() ? (
             <button

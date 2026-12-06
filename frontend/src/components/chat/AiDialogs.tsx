@@ -1,0 +1,220 @@
+"use client";
+
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Dialog } from "@/components/common/Dialog";
+import { apiFetch } from "@/lib/api";
+import {
+  aiErrorMessage, aiLanguages, aiProviderNames, aiTextLimit, aiTool, recentAssistantTurns,
+  streamAssistant, writingStyles, type AiProvider, type AiTask, type AssistantTurn
+} from "@/lib/ai";
+
+function useAiStatus() {
+  const [result, setResult] = useState<{ provider: AiProvider | null; error?: string } | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    apiFetch<{ provider: AiProvider | null }>("/ai/status", { signal: controller.signal })
+      .then(setResult)
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) setResult({ provider: null, error: aiErrorMessage(error) });
+      });
+    return () => controller.abort();
+  }, []);
+  return result;
+}
+
+function ProviderStatus({ status, shared }: { status: ReturnType<typeof useAiStatus>; shared: string }) {
+  if (!status) return <p className="muted text-sm" role="status">Checking AI availability…</p>;
+  if (!status.provider) return <p className="muted text-sm" role="status">{status.error || "AI is unavailable until a provider is configured on the server."}</p>;
+  return <p className="muted text-sm">{shared} sent to {aiProviderNames[status.provider]} when you submit.</p>;
+}
+
+type TaskDialogProps = { onClose: () => void } & (
+  | { kind: "reply" | "translate"; source: string; chatId: number; messageId: number; onAddToDraft: (reply: string) => void; draftLength: number }
+  | { kind: "write"; source: string; currentDraft: string; onReplaceDraft: (value: string) => void }
+);
+
+export function AiTaskDialog(props: TaskDialogProps) {
+  const { kind, source, onClose } = props;
+  const status = useAiStatus();
+  const [language, setLanguage] = useState<keyof typeof aiLanguages>("en");
+  const [style, setStyle] = useState<keyof typeof writingStyles>("grammar");
+  const [preview, setPreview] = useState<{ text: string } | { suggestions: string[] } | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+  const changed = props.kind === "write" && props.currentDraft !== source;
+  const title = { reply: "Smart Reply", translate: "Translate message", write: "Writing Assistant" }[kind];
+
+  async function generate(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!status?.provider || request.current || changed) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy(true);
+    setPreview(null);
+    setError("");
+    try {
+      let input: AiTask;
+      if (props.kind === "write") input = { task: "write", style, draft: source };
+      else {
+        const selection = { chatId: props.chatId, messageId: props.messageId, expectedText: source };
+        input = props.kind === "reply" ? { ...selection, task: "reply" } : { ...selection, task: "translate", language };
+      }
+      const response = await aiTool(input, status.provider, controller.signal);
+      if (!controller.signal.aborted) setPreview(response);
+    } catch (error) {
+      if (!controller.signal.aborted) setError(aiErrorMessage(error));
+    } finally {
+      if (request.current === controller) request.current = null;
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+
+  return <Dialog title={title} onClose={onClose}>
+    <form className="dialog-fields" onSubmit={generate}>
+      <ProviderStatus status={status} shared={kind === "write" ? "Your draft is" : "The selected message below is"} />
+      <div className="field-label">{kind === "write" ? "Original draft" : "Selected message"}<p className="ai-text-preview" dir="auto">{source}</p></div>
+      {kind === "translate" && <label className="field-label">Translate to
+        <select className="form-input" value={language} disabled={busy} onChange={(event) => {
+          setLanguage(event.target.value as keyof typeof aiLanguages); setPreview(null);
+        }}>
+          {Object.entries(aiLanguages).map(([id, label]) => <option value={id} key={id}>{label}</option>)}
+        </select>
+      </label>}
+      {kind === "write" && <label className="field-label">Revision
+        <select className="form-input" value={style} disabled={busy} onChange={(event) => {
+          setStyle(event.target.value as keyof typeof writingStyles); setPreview(null);
+        }}>
+          {Object.entries(writingStyles).map(([id, label]) => <option value={id} key={id}>{label}</option>)}
+        </select>
+      </label>}
+      {changed && <p className="muted text-sm" role="status">The draft changed. Reopen Writing Assistant to revise the current draft.</p>}
+      {error && <p className="danger-text text-sm" role="alert">{error}</p>}
+      <button type="submit" className="btn-primary" disabled={busy || !status?.provider || changed}>
+        {busy ? "Generating…" : kind === "reply" ? "Generate 3 replies" : kind === "translate" ? "Translate message" : "Generate preview"}
+      </button>
+      {preview && "text" in preview && <div className="dialog-fields" role="region" aria-label={kind === "translate" ? "Translation" : "Revised draft"}>
+        <div className="field-label">{kind === "translate" ? aiLanguages[language] + " translation" : "Revised draft"}
+          <p className="ai-text-preview" dir="auto" lang={kind === "translate" ? language : undefined}>{preview.text}</p>
+        </div>
+        {props.kind === "write" && <button type="button" className="btn-secondary" disabled={changed}
+          onClick={() => { props.onReplaceDraft(preview.text); onClose(); }}>Replace draft</button>}
+      </div>}
+      {preview && "suggestions" in preview && props.kind === "reply" && <div className="dialog-fields" role="region" aria-label="Reply suggestions">
+        <p className="muted text-sm">Choose a reply to add it to your draft.</p>
+        {preview.suggestions.map((reply) => <button key={reply} type="button" className="btn-secondary ai-reply-option" dir="auto"
+          disabled={reply.length + props.draftLength + (props.draftLength ? 1 : 0) > aiTextLimit}
+          onClick={() => { props.onAddToDraft(reply); onClose(); }}>{reply}</button>)}
+      </div>}
+    </form>
+  </Dialog>;
+}
+
+const historyLimit = 30;
+
+function readHistory(key: string): AssistantTurn[] {
+  try {
+    const payload: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
+    if (!Array.isArray(payload)) return [];
+    return payload.slice(-historyLimit).filter((turn): turn is AssistantTurn =>
+      typeof turn?.prompt === "string" && turn.prompt.trim().length > 0 && turn.prompt.length <= aiTextLimit &&
+      typeof turn?.answer === "string" && turn.answer.trim().length > 0 && turn.answer.length <= 12_000);
+  } catch { return []; }
+}
+
+export function AiAssistantDialog({ userId, onClose }: { userId: number; onClose: () => void }) {
+  const key = `chatty:assistant:${userId}`;
+  const [history, setHistory] = useState(() => readHistory(key));
+  const [draft, setDraft] = useState("");
+  const [pending, setPending] = useState<AssistantTurn | null>(null);
+  const [error, setError] = useState("");
+  const [confirmClear, setConfirmClear] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  const status = useAiStatus();
+  useEffect(() => () => request.current?.abort(), []);
+  useEffect(() => {
+    if (list.current && follow.current) list.current.scrollTop = list.current.scrollHeight;
+  }, [history, pending]);
+
+  async function send(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!draft.trim() || !status?.provider || request.current || confirmClear) return;
+    const prompt = draft.trim();
+    const controller = new AbortController();
+    request.current = controller;
+    follow.current = true;
+    setPending({ prompt, answer: "" });
+    setError("");
+    try {
+      const answer = await streamAssistant(prompt, recentAssistantTurns(history), status.provider, controller.signal, (text) => {
+        if (!controller.signal.aborted) setPending({ prompt, answer: text });
+      });
+      if (controller.signal.aborted) return;
+      const next = [...history, { prompt, answer }].slice(-historyLimit);
+      setHistory(next);
+      setDraft("");
+      try { localStorage.setItem(key, JSON.stringify(next)); }
+      catch { setError("This browser could not save your assistant history."); }
+    } catch (error) {
+      if (!controller.signal.aborted) setError(aiErrorMessage(error));
+    } finally {
+      if (request.current === controller) {
+        request.current = null;
+        if (!controller.signal.aborted) setPending(null);
+      }
+    }
+  }
+
+  function stop() {
+    request.current?.abort();
+    request.current = null;
+    setPending(null);
+  }
+
+  function clear() {
+    try {
+      localStorage.removeItem(key);
+      setHistory([]);
+      setError("");
+    } catch { setError("This browser could not clear your assistant history."); }
+    setConfirmClear(false);
+  }
+
+  return <Dialog title="AI Assistant" onClose={onClose}>
+    <div className="dialog-fields">
+      <ProviderStatus status={status} shared="Your prompt and recent assistant turns are" />
+      {history.length > 0 && <div className="ai-history-actions">
+        <p className="muted text-sm">History is stored in this browser.</p>
+        {confirmClear ? <div className="dialog-actions">
+          <button type="button" className="btn-secondary" onClick={() => setConfirmClear(false)}>Cancel</button>
+          <button type="button" className="btn-secondary danger-text" onClick={clear}>Clear saved history</button>
+        </div> : <button type="button" className="btn-secondary" disabled={!!pending} onClick={() => setConfirmClear(true)}>Clear history</button>}
+      </div>}
+      {(history.length > 0 || pending) && <div className="ai-history" ref={list} tabIndex={0} role="region" aria-label="Assistant conversation history"
+        onScroll={(event) => {
+          const node = event.currentTarget;
+          follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 64;
+        }}>
+        {(pending ? [...history, pending] : history).map((turn, index) => <div className="ai-turn" key={index}>
+          <div className="ai-turn-user"><strong>You</strong><p dir="auto">{turn.prompt}</p></div>
+          <div className="ai-turn-answer"><strong>Assistant</strong><p dir="auto">{turn.answer || "Thinking…"}</p></div>
+        </div>)}
+      </div>}
+      {pending && <span role="status" className="sr-only">Generating an assistant response</span>}
+      {error && <p className="danger-text text-sm" role="alert">{error}</p>}
+      <form className="dialog-fields" onSubmit={send}>
+        <label className="field-label">Ask the assistant
+          <textarea className="form-input" value={draft} rows={3} maxLength={aiTextLimit} disabled={!!pending}
+            onChange={(event) => setDraft(event.target.value)} />
+        </label>
+        <div className="dialog-actions">
+          {pending ? <button type="button" className="btn-secondary" onClick={stop}>Stop response</button> :
+            <button type="submit" className="btn-primary" disabled={!draft.trim() || !status?.provider || confirmClear}>Send to assistant</button>}
+        </div>
+      </form>
+    </div>
+  </Dialog>;
+}

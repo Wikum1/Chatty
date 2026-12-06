@@ -18,7 +18,7 @@ function notifyInvalidSession(token: string | null) {
   }
 }
 
-export async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
+export async function apiResponse(path: string, options: RequestInit = {}): Promise<Response> {
   const token = getToken();
 
   const response = await fetch(`${API_URL}${path}`, {
@@ -30,15 +30,19 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
     }
   });
 
-  const data = await response.json().catch(() => ({}));
-
   if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
     if (response.status === 401 && data.code === "INVALID_SESSION") notifyInvalidSession(token);
     throw new ApiRequestError(data.message || "Request failed", response.status, data.code,
       Number(response.headers.get("Retry-After")) || undefined);
   }
 
-  return data as T;
+  return response;
+}
+
+export async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const response = await apiResponse(path, options);
+  return response.json().catch(() => ({})) as Promise<T>;
 }
 
 export type UploadKind = "document" | "media" | "camera" | "audio" | "voice";

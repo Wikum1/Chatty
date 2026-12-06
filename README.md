@@ -338,6 +338,16 @@ DELETE /api/media/session
 GET    /api/media/messages/:messageId
 ```
 
+## AI assistant and message tools
+
+AI is optional. In `backend/.env`, choose `CHATTY_AI_PROVIDER=gemini` or `CHATTY_AI_PROVIDER=groq` and set the corresponding API key and model ID. See [backend/.env.example](backend/.env.example) for the variable names. Model access and language quality depend on the configured provider and model. [Gemini API](https://ai.google.dev/api/generate-content) · [Groq API](https://console.groq.com/docs/text-chat)
+
+- Open **AI Assistant** in the workspace navigation. Sending a prompt shares it and up to six recent assistant turns with the named provider. The browser saves up to 30 completed turns per account and offers a clear-history control.
+- Open a text message's actions for **Smart Reply** or **Translate message**. The confirmation shows the single message that will be shared. Reply suggestions go into the draft when selected. Translations display alongside the source and support English, Sinhala, and Tamil.
+- Open **Writing Assistant** next to a typed draft to preview a grammar correction, professional or friendly rewrite, or a shorter, clearer version. Choose **Replace draft** to apply the preview.
+
+AI uses the existing schema. With the backend compiled, `npm run test:ai` uses a disposable `CHATTY_TEST_DATABASE_URL` and mocked provider responses.
+
 ## Socket.IO Events
 
 ```txt

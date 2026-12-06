@@ -13,16 +13,20 @@ import {
   Edit3,
   FileText,
   Forward,
+  Languages,
   MoreHorizontal,
   Pin,
   PinOff,
   SmilePlus,
+  Sparkles,
   Star,
   Trash2,
   UserRound
 } from "lucide-react";
 import type { ChatMember, Message } from "@/lib/types";
 import type { MessageIntent } from "./useMessageTools";
+import { aiTextLimit } from "@/lib/ai";
+import { AiTaskDialog } from "./AiDialogs";
 
 type StructuredContent =
   | {
@@ -117,7 +121,9 @@ export function MessageBubble({
   members,
   onEdit,
   onDelete,
-  onReact
+  onReact,
+  onAddAiReply,
+  draftLength
 }: {
   message: Message;
   isMine: boolean;
@@ -130,12 +136,14 @@ export function MessageBubble({
   onEdit: (messageId: number, content: string) => void;
   onDelete: (messageId: number) => void;
   onReact: (messageId: number, emoji: string) => void;
+  onAddAiReply: (text: string) => void;
+  draftLength: number;
 }) {
   const structured = useMemo(() => parseStructuredContent(message.content), [message.content]);
   const status = isMine ? receiptStatus(message, members) : undefined;
   const { mediaReady } = useAuth();
   const [failedAttachment, setFailedAttachment] = useState<string | null>(null);
-  const [action, setAction] = useState<"actions" | "edit" | "delete" | "react" | null>(null);
+  const [action, setAction] = useState<"actions" | "edit" | "delete" | "react" | "reply" | "translate" | null>(null);
   const [expired, setExpired] = useState<string | null>(null);
   useEffect(() => {
     const timestamp = message.expiresAt;
@@ -151,6 +159,8 @@ export function MessageBubble({
     return () => clearTimeout(timer);
   }, [message.expiresAt]);
   const gone = message.deletedForEveryone || Boolean(message.expiresAt && expired === message.expiresAt);
+  const canUseAi = !gone && !structured && message.type === "TEXT" && !message.attachment && !message.attachmentUrl &&
+    !!message.content.trim() && message.content.length <= aiTextLimit;
   function run(intent: MessageIntent) {
     setAction(null);
     onAction(intent);
@@ -336,12 +346,17 @@ export function MessageBubble({
         </div>
 
       </div>
-      {action && !gone && <Dialog title={{
+      {canUseAi && (action === "reply" || action === "translate") && <AiTaskDialog key={message.content}
+        kind={action} source={message.content} chatId={message.chatId} messageId={message.id}
+        draftLength={draftLength} onAddToDraft={onAddAiReply} onClose={() => setAction(null)} />}
+      {action && !gone && action !== "reply" && action !== "translate" && <Dialog title={{
         actions: "Message actions", edit: "Edit message", delete: "Delete message?", react: "React to message"
       }[action]} onClose={() => setAction(null)}>
         {action === "actions" && <div className="message-action-list">
           <button type="button" className="btn-secondary" onClick={() => setAction("react")}><SmilePlus size={17} /> Add reaction</button>
           <button type="button" className="btn-secondary" onClick={() => run("copy")}><Copy size={17} /> Copy message</button>
+          {canUseAi && <button type="button" className="btn-secondary" onClick={() => setAction("translate")}><Languages size={17} /> Translate message</button>}
+          {canUseAi && !isMine && <button type="button" className="btn-secondary" onClick={() => setAction("reply")}><Sparkles size={17} /> Smart Reply</button>}
           <button type="button" className="btn-secondary" onClick={() => run("forward")}><Forward size={17} /> Forward message</button>
           <button type="button" className="btn-secondary" onClick={() => run("star")}><Star size={17} /> {starred ? "Remove star" : "Star message"}</button>
           {canPin && <button type="button" className="btn-secondary" onClick={() => run("pin")}>
