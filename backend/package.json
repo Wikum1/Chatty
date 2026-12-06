@@ -13,6 +13,7 @@
     "test:advanced": "node --test test/advanced-messaging.test.mjs",
     "test:calling": "node --test test/calling.test.mjs",
     "test:ai": "node --test test/ai.test.mjs",
+    "test:advanced-ai": "node --test test/advanced-ai.test.mjs",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "prisma:studio": "prisma studio"

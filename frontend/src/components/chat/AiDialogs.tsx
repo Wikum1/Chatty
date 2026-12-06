@@ -8,7 +8,7 @@ import {
   streamAssistant, writingStyles, type AiProvider, type AiTask, type AssistantTurn
 } from "@/lib/ai";
 
-function useAiStatus() {
+export function useAiStatus() {
   const [result, setResult] = useState<{ provider: AiProvider | null; error?: string } | null>(null);
   useEffect(() => {
     const controller = new AbortController();
@@ -22,7 +22,7 @@ function useAiStatus() {
   return result;
 }
 
-function ProviderStatus({ status, shared }: { status: ReturnType<typeof useAiStatus>; shared: string }) {
+export function ProviderStatus({ status, shared }: { status: ReturnType<typeof useAiStatus>; shared: string }) {
   if (!status) return <p className="muted text-sm" role="status">Checking AI availability…</p>;
   if (!status.provider) return <p className="muted text-sm" role="status">{status.error || "AI is unavailable until a provider is configured on the server."}</p>;
   return <p className="muted text-sm">{shared} sent to {aiProviderNames[status.provider]} when you submit.</p>;

@@ -14,6 +14,7 @@ import {
   Copy,
   Forward,
   Info,
+  ListChecks,
   MessageCircle,
   FileText,
   Headphones,
@@ -27,6 +28,7 @@ import {
   Pin,
   Search,
   Send,
+  ShieldAlert,
   ShieldX,
   Smile,
   SmilePlus,
@@ -51,7 +53,8 @@ import { ForwardDialog } from "./AdvancedDialogs";
 import { useMessageTools } from "./useMessageTools";
 import { ScheduleDialog } from "./ScheduleDialog";
 import { AiTaskDialog } from "./AiDialogs";
-import { aiTextLimit } from "@/lib/ai";
+import { AdvancedAiDialog } from "./AdvancedAiDialog";
+import { aiTextLimit, canShareText, chooseAiText, type AiTextMessage } from "@/lib/ai";
 
 type Props = {
   currentUser: User;
@@ -183,6 +186,19 @@ export function ChatWindow({
   const [confirmBlock, setConfirmBlock] = useState(false);
   const [scheduling, setScheduling] = useState(false);
   const [writing, setWriting] = useState<{ chatId: number; source: string } | null>(null);
+  const [advancedAi, setAdvancedAi] = useState<{ chatId: number; kind: "summary" | "search"; messages: AiTextMessage[] } | null>(null);
+  const [jump, setJump] = useState<number | null>(null);
+  const [spamWarnings, setSpamWarnings] = useState(false);
+  const spamKey = `chatty:spam-warnings:${currentUser.id}`;
+  useEffect(() => {
+    function restore() {
+      try { setSpamWarnings(localStorage.getItem(spamKey) === "true"); } catch {}
+    }
+    function sync(event: StorageEvent) { if (event.key === spamKey || event.key === null) restore(); }
+    restore();
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, [spamKey]);
   const dragDepth = useRef(0);
   const fileBatches = useRef(new Set<number>());
   const moreTrigger = useRef<HTMLButtonElement>(null);
@@ -272,6 +288,8 @@ export function ChatWindow({
       dragDepth.current = 0;
       setConfirmBlock(false);
       setWriting(null);
+      setAdvancedAi(null);
+      setJump(null);
       setScheduling(false);
       clearSelection();
       setContactForm({ name: "", phone: "", email: "" });
@@ -279,6 +297,19 @@ export function ChatWindow({
       setEventForm({ title: "", date: "", time: "", location: "", notes: "" });
     }
   }, [chatId, clearSelection]);
+
+  useEffect(() => {
+    if (jump === null || search.searching) return;
+    const frame = requestAnimationFrame(() => {
+      const target = list.current?.querySelector<HTMLElement>(`[data-message-id="${jump}"]`);
+      if (target) {
+        target.scrollIntoView({ block: "center" });
+        target.querySelector<HTMLElement>(".message-actions")?.focus({ preventScroll: true });
+      }
+      setJump(null);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [jump, search.searching]);
 
   useLayoutEffect(() => {
     const container = list.current;
@@ -359,6 +390,24 @@ export function ChatWindow({
   }
 
   const display = getChatDisplay(selectedChat, currentUser.id);
+  const activeAi = advancedAi?.chatId === selectedChat.id ? advancedAi : null;
+  const selectedAiMessages = tools.selecting ? chooseAiText(tools.selected) : [];
+  const staleAi = activeAi?.messages.some((snapshot) => {
+    const latest = messages.find((message) => message.id === snapshot.id) ?? filteredMessages.find((message) => message.id === snapshot.id);
+    return !latest || latest.content !== snapshot.content || !canShareText(latest);
+  }) ?? false;
+
+  function openAi(kind: "summary" | "search", candidates: Message[]) {
+    if (!selectedChat) return;
+    const sources = chooseAiText(candidates);
+    if (sources.length) setAdvancedAi({ chatId: selectedChat.id, kind, messages: sources });
+  }
+
+  function toggleSpamWarnings() {
+    const enabled = !spamWarnings;
+    setSpamWarnings(enabled);
+    try { localStorage.setItem(spamKey, String(enabled)); } catch {}
+  }
   const membership = selectedChat.members.find((member) => member.userId === currentUser.id);
 
   async function uploadFiles(files: FileList | null, kind?: UploadKind) {
@@ -564,7 +613,7 @@ export function ChatWindow({
       onDragEnter={(event) => handleDrag(event, "enter")} onDragOver={(event) => handleDrag(event, "over")}
       onDragLeave={(event) => handleDrag(event, "leave")} onDrop={(event) => handleDrag(event, "drop")}
       onKeyDown={(event) => {
-        if (event.key !== "Escape" || toolPanel || confirmBlock || scheduling || writing?.chatId === chatId || tools.modal) return;
+        if (event.key !== "Escape" || toolPanel || confirmBlock || scheduling || writing?.chatId === chatId || activeAi || tools.modal) return;
         if (moreOpen) { setMoreOpen(false); moreTrigger.current?.focus(); }
         else if (attachMenuOpen) { setAttachMenuOpen(false); attachTrigger.current?.focus(); }
         else if (searchOpen) { setMessageQuery(""); setSearchOpen(false); searchTrigger.current?.focus(); }
@@ -607,6 +656,12 @@ export function ChatWindow({
               <button type="button" onClick={() => { setMoreOpen(false); moreTrigger.current?.focus(); tools.start(); }}>
                 <CheckSquare size={17} /> Select messages
               </button>
+              <button type="button" disabled={!messages.some(canShareText)} onClick={() => {
+                setMoreOpen(false); moreTrigger.current?.focus(); openAi("summary", messages);
+              }}><ListChecks size={17} /> Summarize recent messages</button>
+              <button type="button" role="switch" aria-checked={spamWarnings} onClick={() => {
+                toggleSpamWarnings(); setMoreOpen(false); moreTrigger.current?.focus();
+              }}><ShieldAlert size={17} /> Spam warnings {spamWarnings ? "on" : "off"}</button>
               <button type="button" onClick={() => { setMoreOpen(false); moreTrigger.current?.focus(); onTogglePin?.(); }}>
                 <Pin size={17} />{membership?.isPinned ? "Unpin chat" : "Pin chat"}
               </button>
@@ -625,6 +680,10 @@ export function ChatWindow({
         <strong role="status">{tools.selected.length}/{tools.limit} selected</strong>
         <button className="icon-button" aria-label="Copy selected" title="Copy selected" type="button" disabled={!tools.selected.length} onClick={tools.copySelection}><Copy size={17} /></button>
         <button className="icon-button" aria-label="Forward selected" title="Forward selected" type="button" disabled={!tools.selected.length} onClick={tools.forwardSelection}><Forward size={17} /></button>
+        <button className="icon-button" aria-label="Summarize selected" type="button"
+          title={selectedAiMessages.length !== tools.selected.length ? "Choose plain-text messages totaling up to 12,000 characters" : "Summarize selected"}
+          disabled={!tools.selected.length || selectedAiMessages.length !== tools.selected.length}
+          onClick={() => setAdvancedAi({ chatId: selectedChat.id, kind: "summary", messages: selectedAiMessages })}><ListChecks size={17} /></button>
         <button className="icon-button" aria-label="Star selected" title="Star selected" type="button" disabled={tools.busy || !tools.selected.length} onClick={() => tools.starSelection(true)}><Star size={17} /></button>
         <button className="icon-button" aria-label="Unstar selected" title="Unstar selected" type="button" disabled={tools.busy || !tools.selected.some((message) => tools.starred.has(message.id))} onClick={() => tools.starSelection(false)}><Star size={17} fill="currentColor" /></button>
         <button className="icon-button danger-text" aria-label="Delete selected" title="Delete selected" type="button"
@@ -649,6 +708,11 @@ export function ChatWindow({
         onScheduled={(content) => { if (content === text) onTextChange(""); }} />}
       {writing?.chatId === selectedChat.id && <AiTaskDialog kind="write" source={writing.source} currentDraft={text}
         onReplaceDraft={(replacement) => { if (text === writing.source) onTextChange(replacement); }} onClose={() => setWriting(null)} />}
+      {activeAi && <AdvancedAiDialog kind={activeAi.kind} chatId={activeAi.chatId} messages={activeAi.messages}
+        initialQuery={activeAi.kind === "search" ? messageQuery : undefined} stale={staleAi} onClose={() => setAdvancedAi(null)}
+        onJump={(id) => {
+          setAdvancedAi(null); setMessageQuery(""); setSearchOpen(false); sticky.current = false; setJump(id);
+        }} />}
 
       {confirmBlock && <Dialog title={"Block " + display.title + "?"}
         description="This contact will no longer be able to message or call you." onClose={() => setConfirmBlock(false)}>
@@ -664,6 +728,8 @@ export function ChatWindow({
           <input type="search" ref={messageSearchInput} value={messageQuery} maxLength={200} aria-label="Search in this chat"
             onChange={(event) => setMessageQuery(event.target.value)} placeholder="Search in this chat" />
         </div>
+        <button type="button" className="icon-button" title="Search by meaning" aria-label="Search by meaning"
+          disabled={!messages.some(canShareText)} onClick={() => openAi("search", messages)}><Sparkles size={18} /></button>
         <button type="button" className="icon-button" aria-label="Close message search" onClick={() => {
           setMessageQuery(""); setSearchOpen(false); searchTrigger.current?.focus();
         }}><X size={18} /></button>
@@ -973,6 +1039,8 @@ export function ChatWindow({
                   onEdit={onEditMessage}
                   onDelete={onDeleteMessage}
                   onReact={onReactToMessage}
+                  spamWarnings={spamWarnings}
+                  onSummarize={() => openAi("summary", [message])}
                   draftLength={text.length}
                   onAddAiReply={(reply) => {
                     const updated = text ? `${text}\n${reply}` : reply;

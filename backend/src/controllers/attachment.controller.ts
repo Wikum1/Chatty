@@ -1,39 +1,13 @@
 import { readFile } from "node:fs/promises";
 import type { NextFunction, Request, Response } from "express";
 import { prisma } from "../prisma.js";
-import { legacyStoredPath, maxAttachmentBytes, resolveStoredFile } from "../services/attachment-storage.js";
+import { findLegacyAttachment, maxAttachmentBytes, resolveStoredFile, storedAttachmentFields } from "../services/attachment-storage.js";
 import { getAttachmentFormat } from "../services/attachment-format.js";
 import { ApiError } from "../utils/api-error.js";
 import { visibleMessages } from "../services/message.service.js";
 
-const attachmentFields = {
-  storedPath: true,
-  fileName: true,
-  mimeType: true,
-  size: true
-} as const;
-
 function unavailable() {
   return new ApiError(404, "ATTACHMENT_NOT_FOUND", "Attachment not found");
-}
-
-async function getLegacyAttachment(value: string, senderId: number, messageId: number) {
-  const storedPath = legacyStoredPath(value);
-  if (!storedPath) return null;
-
-  return prisma.$transaction(async (tx) => {
-    const attachment = await tx.attachment.findFirst({
-      where: { storedPath, uploaderId: senderId, messageId: null },
-      select: attachmentFields
-    });
-    if (!attachment) return null;
-
-    const anotherReference = await tx.message.findFirst({
-      where: { id: { not: messageId }, attachmentUrl: { contains: `/uploads/${storedPath}` } },
-      select: { id: true }
-    });
-    return anotherReference ? null : attachment;
-  });
 }
 
 export async function downloadAttachment(req: Request, res: Response, next: NextFunction, userId: number) {
@@ -52,14 +26,15 @@ export async function downloadAttachment(req: Request, res: Response, next: Next
       chat: { members: { some: { userId } } }
     },
     select: {
-      senderId: true, attachmentUrl: true, attachment: { select: attachmentFields },
-      sharedAttachment: { select: attachmentFields }
+      senderId: true, attachmentUrl: true, attachment: { select: storedAttachmentFields },
+      sharedAttachment: { select: storedAttachmentFields }
     }
   });
   if (!message) throw unavailable();
 
-  const attachment = message.attachment ?? message.sharedAttachment ?? (message.attachmentUrl
-    ? await getLegacyAttachment(message.attachmentUrl, message.senderId, messageId)
+  const { attachmentUrl } = message;
+  const attachment = message.attachment ?? message.sharedAttachment ?? (attachmentUrl
+    ? await prisma.$transaction((tx) => findLegacyAttachment(tx, attachmentUrl, message.senderId, messageId))
     : null);
   if (!attachment) throw unavailable();
 

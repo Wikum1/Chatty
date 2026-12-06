@@ -14,9 +14,12 @@ import {
   FileText,
   Forward,
   Languages,
+  ListChecks,
+  AudioLines,
   MoreHorizontal,
   Pin,
   PinOff,
+  ShieldAlert,
   SmilePlus,
   Sparkles,
   Star,
@@ -25,8 +28,10 @@ import {
 } from "lucide-react";
 import type { ChatMember, Message } from "@/lib/types";
 import type { MessageIntent } from "./useMessageTools";
-import { aiTextLimit } from "@/lib/ai";
+import { canShareText } from "@/lib/ai";
+import { spamWarning } from "@/lib/spam";
 import { AiTaskDialog } from "./AiDialogs";
+import { AdvancedAiDialog } from "./AdvancedAiDialog";
 
 type StructuredContent =
   | {
@@ -123,7 +128,9 @@ export function MessageBubble({
   onDelete,
   onReact,
   onAddAiReply,
-  draftLength
+  draftLength,
+  spamWarnings,
+  onSummarize
 }: {
   message: Message;
   isMine: boolean;
@@ -138,12 +145,14 @@ export function MessageBubble({
   onReact: (messageId: number, emoji: string) => void;
   onAddAiReply: (text: string) => void;
   draftLength: number;
+  spamWarnings: boolean;
+  onSummarize: () => void;
 }) {
   const structured = useMemo(() => parseStructuredContent(message.content), [message.content]);
   const status = isMine ? receiptStatus(message, members) : undefined;
   const { mediaReady } = useAuth();
   const [failedAttachment, setFailedAttachment] = useState<string | null>(null);
-  const [action, setAction] = useState<"actions" | "edit" | "delete" | "react" | "reply" | "translate" | null>(null);
+  const [action, setAction] = useState<"actions" | "edit" | "delete" | "react" | "reply" | "translate" | "transcribe" | null>(null);
   const [expired, setExpired] = useState<string | null>(null);
   useEffect(() => {
     const timestamp = message.expiresAt;
@@ -159,8 +168,10 @@ export function MessageBubble({
     return () => clearTimeout(timer);
   }, [message.expiresAt]);
   const gone = message.deletedForEveryone || Boolean(message.expiresAt && expired === message.expiresAt);
-  const canUseAi = !gone && !structured && message.type === "TEXT" && !message.attachment && !message.attachmentUrl &&
-    !!message.content.trim() && message.content.length <= aiTextLimit;
+  const canUseAi = !gone && !structured && canShareText(message);
+  const warning = useMemo(() => spamWarnings && !isMine && !gone && !structured && message.type === "TEXT" &&
+    !message.attachment && !message.attachmentUrl ? spamWarning(message.content) : null,
+  [spamWarnings, isMine, gone, structured, message.type, message.attachment, message.attachmentUrl, message.content]);
   function run(intent: MessageIntent) {
     setAction(null);
     onAction(intent);
@@ -319,6 +330,10 @@ export function MessageBubble({
             </>
           )}
 
+          {warning && <div className="spam-warning"><ShieldAlert size={16} aria-hidden="true" />
+            <p><strong>Possible spam</strong> {warning}</p>
+          </div>}
+
           {!gone && Object.keys(groupedReactions).length > 0 && (
             <div className="mt-2 flex flex-wrap gap-1">
               {Object.entries(groupedReactions).map(([emoji, count]) => (
@@ -349,7 +364,10 @@ export function MessageBubble({
       {canUseAi && (action === "reply" || action === "translate") && <AiTaskDialog key={message.content}
         kind={action} source={message.content} chatId={message.chatId} messageId={message.id}
         draftLength={draftLength} onAddToDraft={onAddAiReply} onClose={() => setAction(null)} />}
-      {action && !gone && action !== "reply" && action !== "translate" && <Dialog title={{
+      {!gone && action === "transcribe" && message.type === "AUDIO" && attachmentUrl && <AdvancedAiDialog kind="transcribe"
+        chatId={message.chatId} messageId={message.id} label={message.attachment?.fileName || "Voice message"}
+        audioUrl={attachmentUrl} onClose={() => setAction(null)} />}
+      {action && !gone && action !== "reply" && action !== "translate" && action !== "transcribe" && <Dialog title={{
         actions: "Message actions", edit: "Edit message", delete: "Delete message?", react: "React to message"
       }[action]} onClose={() => setAction(null)}>
         {action === "actions" && <div className="message-action-list">
@@ -357,6 +375,10 @@ export function MessageBubble({
           <button type="button" className="btn-secondary" onClick={() => run("copy")}><Copy size={17} /> Copy message</button>
           {canUseAi && <button type="button" className="btn-secondary" onClick={() => setAction("translate")}><Languages size={17} /> Translate message</button>}
           {canUseAi && !isMine && <button type="button" className="btn-secondary" onClick={() => setAction("reply")}><Sparkles size={17} /> Smart Reply</button>}
+          {canUseAi && <button type="button" className="btn-secondary" onClick={() => { setAction(null); onSummarize(); }}><ListChecks size={17} /> Summarize message</button>}
+          {message.type === "AUDIO" && attachmentUrl && <button type="button" className="btn-secondary" onClick={() => setAction("transcribe")}>
+            <AudioLines size={17} /> Voice-to-text
+          </button>}
           <button type="button" className="btn-secondary" onClick={() => run("forward")}><Forward size={17} /> Forward message</button>
           <button type="button" className="btn-secondary" onClick={() => run("star")}><Star size={17} /> {starred ? "Remove star" : "Star message"}</button>
           {canPin && <button type="button" className="btn-secondary" onClick={() => run("pin")}>

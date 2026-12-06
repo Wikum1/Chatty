@@ -345,8 +345,12 @@ AI is optional. In `backend/.env`, choose `CHATTY_AI_PROVIDER=gemini` or `CHATTY
 - Open **AI Assistant** in the workspace navigation. Sending a prompt shares it and up to six recent assistant turns with the named provider. The browser saves up to 30 completed turns per account and offers a clear-history control.
 - Open a text message's actions for **Smart Reply** or **Translate message**. The confirmation shows the single message that will be shared. Reply suggestions go into the draft when selected. Translations display alongside the source and support English, Sinhala, and Tamil.
 - Open **Writing Assistant** next to a typed draft to preview a grammar correction, professional or friendly rewrite, or a shorter, clearer version. Choose **Replace draft** to apply the preview.
+- Use **Summarize recent messages** from chat actions or summarize selected text messages. Review the source before sending it. Summaries include key points and action items and retain only the current dialog result.
+- Open **Voice-to-text** on an audio message, choose the spoken language, and confirm sharing the recording. The limit is 5 MiB. Configure an audio-capable Gemini model or use Groq with `GROQ_TRANSCRIPTION_MODEL` (default `whisper-large-v3`). English, Sinhala, and Tamil are available choices. Accuracy and format support depend on the provider and model. [Gemini audio](https://ai.google.dev/gemini-api/docs/audio) · [Groq speech to text](https://console.groq.com/docs/speech-to-text) · [Whisper languages](https://github.com/openai/whisper/blob/main/whisper/tokenizer.py)
+- Use **Search by meaning** in the chat search bar. It ranks up to 24 recent loaded text messages after confirmation. Load older messages and use message selection to summarize older text. Chatty makes a stateless request for each meaning-based search and stores no external search index.
+- Toggle **Spam warnings** in chat actions. The opt-in setting applies to this account in this browser. Warnings are heuristic and run in the browser. They never modify messages or contacts.
 
-AI uses the existing schema. With the backend compiled, `npm run test:ai` uses a disposable `CHATTY_TEST_DATABASE_URL` and mocked provider responses.
+AI uses the existing schema. The selected provider processes shared text and audio according to its own data policy. With the backend compiled, `npm run test:ai` and `npm run test:advanced-ai` use a disposable `CHATTY_TEST_DATABASE_URL` and mocked provider responses.
 
 ## Socket.IO Events
 

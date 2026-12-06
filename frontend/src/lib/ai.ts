@@ -1,4 +1,5 @@
 import { ApiRequestError, apiFetch, apiResponse } from "@/lib/api";
+import type { Message } from "@/lib/types";
 
 export type AiProvider = "gemini" | "groq";
 export type AssistantTurn = { prompt: string; answer: string };
@@ -6,6 +7,39 @@ export const aiProviderNames: Record<AiProvider, string> = { gemini: "Gemini", g
 export const aiLanguages = { en: "English", si: "Sinhala", ta: "Tamil" } as const;
 export const writingStyles = { grammar: "Correct grammar", professional: "Make professional", friendly: "Make friendly", concise: "Shorten and clarify" } as const;
 export const aiTextLimit = 4000;
+const maxBatchMessages = 24;
+const batchTextLimit = 12_000;
+export type AiTextMessage = Pick<Message, "id" | "chatId" | "content" | "expiresAt">;
+export type AiSummary = { summary: string; keyPoints: string[]; actionItems: string[] };
+
+export function canShareText(message: Message) {
+  if (message.deletedForEveryone || message.type !== "TEXT" || message.attachment || message.attachmentUrl ||
+    (message.expiresAt && Date.parse(message.expiresAt) <= Date.now()) || !message.content.trim() || message.content.length > aiTextLimit) return false;
+  if (message.content.trimStart().startsWith("{")) {
+    try {
+      const value = JSON.parse(message.content);
+      if (["contact", "poll", "event", "sticker", "video", "document", "voice"].includes(value?.kind)) return false;
+    } catch {}
+  }
+  return true;
+}
+
+export function chooseAiText(messages: Message[]) {
+  const selected: AiTextMessage[] = [];
+  let remaining = batchTextLimit;
+  for (const message of [...messages].sort((first, second) => second.id - first.id)) {
+    if (selected.length >= maxBatchMessages) break;
+    if (!canShareText(message) || message.content.length > remaining) continue;
+    const { id, chatId, content, expiresAt } = message;
+    selected.push({ id, chatId, content, expiresAt });
+    remaining -= content.length;
+  }
+  return selected.reverse();
+}
+
+export function aiAdvanced<T>(path: "summary" | "semantic-search" | "transcribe", input: object, provider: AiProvider, signal: AbortSignal) {
+  return apiFetch<T>("/ai/" + path, { method: "POST", signal, body: JSON.stringify({ ...input, provider, consent: true }) });
+}
 
 export type AiTask =
   | { task: "write"; draft: string; style: keyof typeof writingStyles }
