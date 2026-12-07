@@ -6,10 +6,10 @@ import { prisma } from "../prisma.js";
 import { ApiError } from "../utils/api-error.js";
 import { assertSessionActive, type JwtPayload } from "../utils/jwt.js";
 import { invalidateAccountSessions, requireCurrentAccount, verifySecondFactor } from "./account-mfa.js";
-import { withChatLocks } from "./chat-access.js";
 import { removeGroupMembership } from "./chat.service.js";
+import { removeCommunityMembership } from "./community.js";
 import { visibleMessages } from "./message.service.js";
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 
 export type Credentials = { password: string; code?: string };
 const wrongPassword = () => new ApiError(401, "INVALID_CREDENTIALS", "The current password is incorrect.");
@@ -26,37 +26,50 @@ export async function deleteAccount(session: JwtPayload, credentials: Credential
   const scope = { OR: [{ createdById: userId }, { members: { some: { userId } } }] };
   const chats = await prisma.chat.findMany({ where: scope, select: { id: true } });
   const ids = chats.map(({ id }) => id);
+  const communityIds = (await prisma.communityMember.findMany({ where: { userId }, select: { communityId: true } })).map(({ communityId }) => communityId);
   const action = async (tx: Prisma.TransactionClient) => {
     const account = await requireCurrentAccount(tx, session);
     if (account.password !== password) throw wrongPassword();
     const current = await tx.chat.findMany({ where: scope, select: { id: true } });
-    if (current.some(({ id }) => !ids.includes(id))) {
+    const communities = await tx.communityMember.findMany({ where: { userId }, select: { communityId: true } });
+    if (current.some(({ id }) => !ids.includes(id)) || communities.some(({ communityId }) => !communityIds.includes(communityId))) {
       throw new ApiError(409, "RETRY_REQUEST", "Your group membership changed. Try again.");
     }
     await verifySecondFactor(tx, userId, account, credentials.code);
     const at = new Date();
     const memberships = await tx.chatMember.findMany({ where: { userId, chat: { type: "GROUP" } }, select: { chatId: true } });
     for (const { chatId } of memberships) await removeGroupMembership(tx, chatId, userId);
+    for (const { communityId } of communities) await removeCommunityMembership(tx, communityId, userId);
+    await tx.communityMember.deleteMany({ where: { invitedById: userId, joinedAt: null, bannedAt: null } });
     await tx.chat.updateMany({ where: { createdById: userId }, data: { createdById: null } });
     await tx.story.deleteMany({ where: { userId } });
+    await tx.storyView.deleteMany({ where: { viewerId: userId } });
     await tx.messageStar.deleteMany({ where: { userId } });
     await tx.scheduledMessage.deleteMany({ where: { senderId: userId } });
     await tx.loginEvent.deleteMany({ where: { userId } });
     await tx.accountToken.deleteMany({ where: { userId } });
     await tx.mfaRecoveryCode.deleteMany({ where: { userId } });
     await tx.block.deleteMany({ where: { OR: [{ blockerId: userId }, { blockedId: userId }] } });
+    await tx.contactLink.deleteMany({ where: { OR: [{ lowerUserId: userId }, { higherUserId: userId }] } });
     await tx.chatMember.updateMany({ where: { userId }, data: {
       unreadCount: 0, wallpaperUrl: null, bubbleTheme: null, isPinned: false, isArchived: false, isMuted: false
     } });
+    const oldCover = await tx.user.findUniqueOrThrow({ where: { id: userId }, select: { coverAttachmentId: true } });
     await tx.user.update({ where: { id: userId }, data: {
-      name: "Deleted account", email: `${randomUUID()}@deleted.invalid`, password: "!", about: "", avatarUrl: null,
+      name: "Deleted account", username: null, email: `${randomUUID()}@deleted.invalid`, password: "!", about: "", avatarUrl: null,
+      coverAttachmentId: null,
       isOnline: false, lastSeen: null, showOnline: false, showLastSeen: false, discoverable: false,
       browserNotifications: false, notificationSounds: false, securityAlerts: false, emailVerifiedAt: null,
       mfaSecret: null, mfaPendingSecret: null, mfaPendingUntil: null, mfaLastStep: 0, deletedAt: at
     } });
+    if (oldCover.coverAttachmentId) await tx.attachment.updateMany({ where: { id: oldCover.coverAttachmentId }, data: { expiresAt: at } });
     return { sessions: await invalidateAccountSessions(tx, userId), chatIds: current.map(({ id }) => id) };
   };
-  return ids.length ? withChatLocks(ids, action) : prisma.$transaction(action, { isolationLevel: "ReadCommitted" });
+  return prisma.$transaction(async (tx) => {
+    if (communityIds.length) await tx.$queryRaw`SELECT id FROM Community WHERE id IN (${Prisma.join(communityIds)}) ORDER BY id FOR UPDATE`;
+    if (ids.length) await tx.$queryRaw`SELECT id FROM Chat WHERE id IN (${Prisma.join(ids)}) ORDER BY id FOR UPDATE`;
+    return action(tx);
+  }, { isolationLevel: "ReadCommitted" });
 }
 
 export async function exportAccount(session: JwtPayload, credentials: Credentials, res: Response) {
@@ -67,7 +80,7 @@ export async function exportAccount(session: JwtPayload, credentials: Credential
     if (account.password !== password) throw wrongPassword();
     await verifySecondFactor(tx, userId, account, credentials.code);
     return tx.user.findUniqueOrThrow({ where: { id: userId }, select: {
-      id: true, name: true, email: true, emailVerifiedAt: true, about: true, avatarUrl: true, createdAt: true,
+      id: true, name: true, username: true, email: true, emailVerifiedAt: true, about: true, avatarUrl: true, createdAt: true,
       discoverable: true, showOnline: true, showLastSeen: true, browserNotifications: true, notificationSounds: true, securityAlerts: true
     } });
   });

@@ -2,11 +2,12 @@
 
 import Link from "next/link";
 import { ArrowRight, CircleAlert, Eye, EyeOff, LoaderCircle } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { ThemeToggle } from "@/contexts/ThemeContext";
 import { Brand } from "./Brand";
 import { ApiRequestError } from "@/lib/api";
+import { contactQuery, readContactLink } from "@/lib/contact-link";
 
 export function AuthForm({ mode }: { mode: "login" | "register" }) {
   const { login, register } = useAuth();
@@ -15,6 +16,8 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [secondFactor, setSecondFactor] = useState(false);
+  const [returnQuery, setReturnQuery] = useState("");
+  useEffect(() => setReturnQuery(contactQuery(readContactLink(window.location.search))), []);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -78,7 +81,7 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
             </form>
             <p className="muted auth-alternative">
               {creating ? "Already have an account?" : "New to Chatty?"}{" "}
-              <Link href={creating ? "/login" : "/register"}>{creating ? "Sign in" : "Create an account"}</Link>
+              <Link href={(creating ? "/login" : "/register") + returnQuery}>{creating ? "Sign in" : "Create an account"}</Link>
             </p>
           </div>
         </section>

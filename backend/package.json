@@ -15,6 +15,7 @@
     "test:ai": "node --test test/ai.test.mjs",
     "test:advanced-ai": "node --test test/advanced-ai.test.mjs",
     "test:accounts": "node --test test/account-*.test.mjs",
+    "test:social": "node --test test/social-*.test.mjs",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "prisma:studio": "prisma studio"

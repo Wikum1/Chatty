@@ -1,12 +1,16 @@
 import { randomBytes } from "node:crypto";
 import { Router, type CookieOptions, type Request } from "express";
 import { config } from "../config.js";
-import { downloadAttachment } from "../controllers/attachment.controller.js";
+import { downloadAttachment, serveStoredAttachment } from "../controllers/attachment.controller.js";
 import { requireAuth } from "../middleware/auth.js";
 import { assertSessionActive, revokeSession } from "../utils/jwt.js";
 import { disconnectSession } from "../socket/realtime.js";
 import { ApiError } from "../utils/api-error.js";
 import { rateLimit } from "../utils/rate-limit.js";
+import { pathId } from "../utils/request-input.js";
+import { prisma } from "../prisma.js";
+import { storedAttachmentFields } from "../services/attachment-storage.js";
+import { canViewStories } from "../services/story-access.js";
 
 const origin = new URL(config.clientUrl);
 const secure = origin.protocol === "https:";
@@ -101,9 +105,30 @@ mediaRouter.delete("/session", requireAuth, async (req, res) => {
   return res.clearCookie(cookieName, cookieOptions).status(204).end();
 });
 
-mediaRouter.get("/messages/:messageId", async (req, res, next) => {
+async function verifiedMediaUser(req: Request) {
   const session = getSession(getSessionId(req));
   if (!session) throw new ApiError(401, "INVALID_SESSION", "Media session required");
   await assertSessionActive({ userId: session.userId, sessionHash: session.bearerId, exp: session.exp, version: session.version });
-  await downloadAttachment(req, res, next, session.userId);
+  return session.userId;
+}
+
+mediaRouter.get("/messages/:messageId", async (req, res, next) => {
+  await downloadAttachment(req, res, next, await verifiedMediaUser(req));
+});
+
+mediaRouter.get("/stories/:id", async (req, res, next) => {
+  const viewerId = await verifiedMediaUser(req);
+  const story = await prisma.story.findFirst({ where: { ...canViewStories(viewerId), id: pathId.parse(req.params.id) },
+    select: { attachment: { select: storedAttachmentFields } } });
+  if (!story?.attachment) throw new ApiError(404, "ATTACHMENT_NOT_FOUND", "Attachment not found");
+  await serveStoredAttachment(req, res, next, story.attachment);
+});
+
+mediaRouter.get("/covers/:id", async (req, res, next) => {
+  const viewerId = await verifiedMediaUser(req);
+  const profile = await prisma.user.findFirst({ where: { id: pathId.parse(req.params.id), deletedAt: null,
+    OR: [ { id: viewerId }, { blockedBy: { none: { blockerId: viewerId } }, blockedUsers: { none: { blockedId: viewerId } },
+      chatMembers: { some: { chat: { members: { some: { userId: viewerId } } } } } } ] }, select: { cover: { select: storedAttachmentFields } } });
+  if (!profile?.cover) throw new ApiError(404, "ATTACHMENT_NOT_FOUND", "Attachment not found");
+  await serveStoredAttachment(req, res, next, profile.cover);
 });

@@ -6,13 +6,15 @@ import { Avatar } from "@/components/common/Avatar";
 import { Dialog } from "@/components/common/Dialog";
 import { ListSkeleton } from "@/components/common/Feedback";
 import { useTheme } from "@/contexts/ThemeContext";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, uploadChatFile } from "@/lib/api";
+import { useAuth } from "@/contexts/AuthContext";
 import { getChatDisplay } from "@/lib/chat";
 import type { Chat, ChatPreferences, PublicUser, User } from "@/lib/types";
 import { usePeopleSearch } from "./usePeopleSearch";
 import { ConversationContent, type ConversationTab } from "./AdvancedDialogs";
+import { ContactCard } from "./ContactCard";
 
-export type ProfileFields = { name: string; about: string; avatarUrl: string };
+export type ProfileFields = { name: string; username: string; about: string; avatarUrl: string };
 
 function PeoplePicker({ query, excluded, selected, onSelect, disabled }: {
   query: string;
@@ -100,6 +102,8 @@ export function ProfileDialog({ user, onClose, onSave, onLogout, onAccountSettin
   onAccountSettings: () => void;
 }) {
   const { theme, setTheme } = useTheme();
+  const { setUser, mediaReady } = useAuth();
+  const [sharing, setSharing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -122,18 +126,45 @@ export function ProfileDialog({ user, onClose, onSave, onLogout, onAccountSettin
     const fields = new FormData(event.currentTarget);
     void action(() => onSave({
       name: String(fields.get("name") ?? "").trim(),
+      username: String(fields.get("username") ?? "").trim(),
       about: String(fields.get("about") ?? "").trim(),
       avatarUrl: String(fields.get("avatarUrl") ?? "").trim()
     }));
   }
 
+  async function updateCover(file?: File) {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      if (file && (file.size > 8 * 1024 * 1024 || !file.type.startsWith("image/"))) throw Error("Choose an image up to 8 MiB.");
+      const attachmentId = file ? (await uploadChatFile(file, "media", AbortSignal.timeout(25000))).file.id : null;
+      const { coverUrl } = await apiFetch<{ coverUrl: string | null }>("/users/cover", {
+        method: "PUT", signal: AbortSignal.timeout(10000), body: JSON.stringify({ attachmentId })
+      });
+      setUser({ ...user, coverUrl });
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not update the cover."); }
+    finally { setBusy(false); }
+  }
+
   return <Dialog title="Profile and settings" onClose={() => { if (!busy) onClose(); }}>
+    {mediaReady && user.coverUrl && <img src={user.coverUrl} className="profile-cover" alt="Your profile cover" />}
     <div className="profile-summary"><Avatar name={user.name} image={user.avatarUrl} size="lg" />
       <div><strong>{user.name}</strong><span className="muted">{user.email}</span></div>
     </div>
+    <div className="feature-actions">
+      <label className="field-label">Profile cover<input type="file" accept="image/*" className="form-input" disabled={busy} onChange={(event) => {
+        const file = event.target.files?.[0];
+        if (file) void updateCover(file);
+        event.target.value = "";
+      }} /></label>
+      {user.coverUrl && <button type="button" className="btn-secondary" disabled={busy} onClick={() => void updateCover()}>Remove cover</button>}
+    </div>
     <form className="dialog-fields" onSubmit={submit} aria-busy={busy}>
       <label className="field-label">Display name<input className="form-input" name="name" defaultValue={user.name} minLength={2} maxLength={191} required /></label>
-      <label className="field-label">About<textarea className="form-input" name="about" rows={2} maxLength={160} defaultValue={user.about ?? ""} /></label>
+      <label className="field-label">Username<input className="form-input" name="username" defaultValue={user.username ?? ""}
+        pattern="[A-Za-z][A-Za-z0-9_]{2,23}" maxLength={24} autoCapitalize="none" autoComplete="off" spellCheck={false} /></label>
+      <label className="field-label">Biography<textarea className="form-input" name="about" rows={2} maxLength={160} defaultValue={user.about ?? ""} /></label>
       <label className="field-label">Avatar image URL<input className="form-input" type="url" name="avatarUrl" defaultValue={user.avatarUrl ?? ""} placeholder="https://…" /></label>
       <fieldset className="theme-options">
         <legend>Appearance</legend>
@@ -151,21 +182,27 @@ export function ProfileDialog({ user, onClose, onSave, onLogout, onAccountSettin
     <button type="button" className="btn-secondary mt-3" onClick={onAccountSettings} disabled={busy}>
       <Settings2 size={17} /> Account settings
     </button>
+    {user.username && <button type="button" className="btn-secondary mt-3" aria-expanded={sharing}
+      onClick={() => setSharing((value) => !value)}>{sharing ? "Hide contact card" : "Share contact"}</button>}
+    {sharing && user.username && <ContactCard user={{ ...user, username: user.username }} />}
   </Dialog>;
 }
 
-export function ConversationDetails({ chat, user, onClose, onRefresh, onLeave, initialTab, preferences, onPreferences }: {
+export function ConversationDetails({ chat, user, onClose, onRefresh, onLeave, onCommunities, initialTab, preferences, onPreferences }: {
   chat: Chat;
   user: User;
   onClose: () => void;
   onRefresh: () => Promise<void>;
   onLeave: () => void;
+  onCommunities: () => void;
   initialTab: ConversationTab;
   preferences: ChatPreferences | null;
   onPreferences: (value: ChatPreferences) => void;
 }) {
   const { title, image, subtitle } = getChatDisplay(chat, user.id);
+  const { mediaReady } = useAuth();
   const group = chat.type === "GROUP";
+  const channel = !!chat.communityId;
   const admin = chat.members.some((member) => member.userId === user.id && member.role === "ADMIN");
   const peer = chat.members.find((member) => member.userId !== user.id)?.user;
   const [query, setQuery] = useState("");
@@ -182,7 +219,7 @@ export function ConversationDetails({ chat, user, onClose, onRefresh, onLeave, i
     setNotice("");
     setBusy(true);
     try {
-      const endpoint = "/chats/" + chat.id + "/members";
+      const endpoint = channel ? `/communities/${chat.communityId}/channels/${chat.id}/members` : "/chats/" + chat.id + "/members";
       await (remove
         ? apiFetch(endpoint + "/" + person.id, { method: "DELETE" })
         : apiFetch(endpoint, { method: "POST", body: JSON.stringify({ userId: person.id }) }));
@@ -201,9 +238,10 @@ export function ConversationDetails({ chat, user, onClose, onRefresh, onLeave, i
     }
   }
 
-  return <Dialog title={group ? "Group info" : "Contact info"} onClose={() => { if (!busy) onClose(); }}>
+  return <Dialog title={channel ? "Channel info" : group ? "Group info" : "Contact info"} onClose={() => { if (!busy) onClose(); }}>
+    {tab === "about" && !group && mediaReady && peer?.coverUrl && <img src={peer.coverUrl} className="profile-cover" alt="" />}
     <div className="profile-summary"><Avatar name={title} image={image} size="lg" online={subtitle === "Online"} />
-      <div><strong>{title}</strong><span className="muted">{subtitle}</span></div>
+      <div><strong>{title}</strong><span className="muted">{!group && peer?.username ? "@" + peer.username : subtitle}</span></div>
     </div>
     <div className="feature-tabs" role="group" aria-label="Conversation sections">
       {([
@@ -216,11 +254,12 @@ export function ConversationDetails({ chat, user, onClose, onRefresh, onLeave, i
     {tab === "appearance" && <ConversationPreferences chat={chat} canManage={canManage} value={preferences} onSave={onPreferences} onRefresh={onRefresh} />}
     {tab === "about" && !group && peer?.about && <p className="contact-about">{peer.about}</p>}
     {tab === "about" && group && <div className="dialog-fields">
-      {admin && <label className="field-label">Add a member
+      {channel && <button type="button" className="btn-secondary justify-self-start" onClick={onCommunities}>Browse communities</button>}
+      {admin && !channel && <label className="field-label">Add a member
         <input className="form-input" type="search" placeholder="Search by name or email" value={query}
           onChange={(event) => setQuery(event.target.value)} disabled={busy || !!target} maxLength={191} />
       </label>}
-      {admin && !target && <PeoplePicker query={query} excluded={chat.members.map((member) => member.userId)}
+      {admin && !channel && !target && <PeoplePicker query={query} excluded={chat.members.map((member) => member.userId)}
         onSelect={(person) => void modify(person, false)} disabled={busy} />}
       <h3 className="member-heading">Members</h3>
       <ul className="member-list">
@@ -232,14 +271,14 @@ export function ConversationDetails({ chat, user, onClose, onRefresh, onLeave, i
         </li>)}
       </ul>
       {target ? <div className="member-confirm">
-        <p>{target.id === user.id ? "Leave this group?" : "Remove " + target.name + " from this group?"}</p>
+        <p>{target.id === user.id ? "Leave this group?" : `Remove ${target.name} from this ${channel ? "channel" : "group"}?`}</p>
         <div className="dialog-actions">
           <button className="btn-secondary" type="button" disabled={busy} onClick={() => setTarget(null)}>Cancel</button>
           <button className="btn-secondary danger-text" type="button" disabled={busy} onClick={() => void modify(target, true)}>
             {target.id === user.id ? "Leave group" : "Remove member"}
           </button>
         </div>
-      </div> : <button className="btn-secondary danger-text justify-self-start" type="button" disabled={busy} onClick={() => setTarget(user)}>Leave group</button>}
+      </div> : !channel && <button className="btn-secondary danger-text justify-self-start" type="button" disabled={busy} onClick={() => setTarget(user)}>Leave group</button>}
     </div>}
     {notice && <p className="muted mt-2" role="status">{notice}</p>}
     {error && <p className="form-error mt-2" role="alert">{error}</p>}

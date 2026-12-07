@@ -62,3 +62,11 @@ export async function authorizeChatAction(tx: Prisma.TransactionClient, chatId: 
   if (directOnly) throw new ApiError(403, "DIRECT_CHAT_REQUIRED", "Calls require a direct chat");
   return undefined;
 }
+
+export async function ensureChannelPublisher(tx: Prisma.TransactionClient, chatId: number, userId: number, communityId?: number | null) {
+  const community = communityId === undefined
+    ? (await tx.chat.findUniqueOrThrow({ where: { id: chatId }, select: { communityId: true } })).communityId : communityId;
+  if (!community) return;
+  const author = await ensureChatMember(chatId, userId, tx);
+  if (author.role !== "ADMIN") throw new ApiError(403, "CHANNEL_READ_ONLY", "Only channel admins can publish messages.");
+}

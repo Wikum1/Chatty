@@ -5,7 +5,9 @@ import { isMissingFile, resolveStoredFile } from "./attachment-storage.js";
 
 export async function cleanupAttachments({ dryRun = true, now = new Date() } = {}) {
   const eligible: Prisma.AttachmentWhereInput = {
+    coverFor: null,
     sharedBy: { none: { deletedForEveryone: false } },
+    AND: [{ OR: [{ story: null }, { story: { expiresAt: { lte: now } } }] }],
     OR: [
       { messageId: null, expiresAt: { lte: now } },
       { message: { is: { deletedForEveryone: true } } }

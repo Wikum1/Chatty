@@ -367,6 +367,16 @@ Apply the three additive account updates in this order after the call history up
 
 Run `npm run test:accounts` from `backend` after building against a disposable MySQL schema. See [Chatty master roadmap](CHATTY_MASTER_ROADMAP.md) and [E2EE threat model](docs/e2ee-threat-model.md).
 
+## Contacts, stories, and communities
+
+Apply `backend/prisma/updates/20261207_social_contacts.sql` after the account updates. Back up the existing database first, validate the migration against disposable MySQL, and regenerate the Prisma client.
+
+- Choose a unique username in your profile. Share the contact link or QR code and manage incoming requests from Contacts. People who disable discovery are hidden from username, name, and email search.
+- Share a photo, video, or text story for 24 hours with people you share a conversation with, your close friends, or only yourself. Story viewers and their reactions are visible to the author. Profile covers and story media use authenticated application routes.
+- Find Communities under Groups. Public communities are listed for signed-in users and private communities require an invitation from a contact. Community members can join public channels, while private channels require a channel admin to add them. Only channel admins can post. Community admins can remove members and manage bans.
+
+Run `npm run test:social` from `backend` after building against a disposable MySQL schema.
+
 ## Socket.IO Events
 
 ```txt

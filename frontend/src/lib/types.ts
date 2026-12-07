@@ -1,9 +1,11 @@
 export type User = {
   id: number;
   name: string;
+  username?: string | null;
   email: string;
   emailVerifiedAt?: string | null;
   avatarUrl?: string | null;
+  coverUrl?: string | null;
   about?: string | null;
   isOnline: boolean;
   lastSeen?: string | null;
@@ -65,6 +67,8 @@ export type Message = {
 export type Chat = {
   id: number;
   type: "DIRECT" | "GROUP";
+  communityId?: number | null;
+  privateChannel?: boolean;
   title?: string | null;
   imageUrl?: string | null;
   latestMessage?: Message | null;

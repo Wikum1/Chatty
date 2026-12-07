@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef } from "react";
-import { Archive, ArchiveRestore, Bell, Bot, MessageCircle, Phone, Pin, PinOff, Search, Sparkles, SquarePen, Star, Users, X } from "lucide-react";
+import { Archive, ArchiveRestore, Bell, Bot, ContactRound, MessageCircle, Phone, Pin, PinOff, Search, Sparkles, SquarePen, Star, Users, X } from "lucide-react";
 import { Avatar } from "@/components/common/Avatar";
 import { Brand } from "@/components/common/Brand";
 import { EmptyState, ListSkeleton } from "@/components/common/Feedback";
@@ -26,7 +26,7 @@ function previewTime(value: string) {
   return date.toDateString() === new Date().toDateString() ? messageTime.format(date) : messageDay.format(date);
 }
 
-export function WorkspaceNav({ currentUser, filter, onFilterChange, onSettings, onStarred, onNotifications, onStories, unread, onCalls, missedCalls, onAssistant }: {
+export function WorkspaceNav({ currentUser, filter, onFilterChange, onSettings, onStarred, onNotifications, onStories, unread, onCalls, missedCalls, onAssistant, onContacts }: {
   currentUser: User;
   filter: ChatFilter;
   onFilterChange: (filter: ChatFilter) => void;
@@ -38,6 +38,7 @@ export function WorkspaceNav({ currentUser, filter, onFilterChange, onSettings, 
   onCalls: () => void;
   missedCalls: number;
   onAssistant: () => void;
+  onContacts: () => void;
 }) {
   return (
     <nav className="workspace-rail" aria-label="Chatty navigation">
@@ -68,6 +69,9 @@ export function WorkspaceNav({ currentUser, filter, onFilterChange, onSettings, 
         <button type="button" className="rail-link" onClick={onAssistant} aria-label="AI Assistant" title="AI Assistant">
           <Bot size={19} /><span>AI</span>
         </button>
+        <button type="button" className="rail-link" onClick={onContacts} aria-label="Contacts" title="Contacts">
+          <ContactRound size={19} /><span>People</span>
+        </button>
       </div>
       <div className="rail-account">
         <ThemeToggle />
@@ -92,13 +96,14 @@ type Props = {
   onSelectChat: (chat: Chat) => void;
   onStartDirectChat: (userId: number) => void;
   onCreateGroup: () => void;
+  onCommunities: () => void;
   onTogglePin: (chat: Chat) => void;
   onToggleArchive: (chat: Chat) => void;
 };
 
 export function ChatSidebar({
   currentUser, chats, selectedChatId, search, chatFilter, loading, error, onRetry,
-  onSearchChange, onSelectChat, onStartDirectChat, onCreateGroup, onTogglePin, onToggleArchive
+  onSearchChange, onSelectChat, onStartDirectChat, onCreateGroup, onCommunities, onTogglePin, onToggleArchive
 }: Props) {
   const input = useRef<HTMLInputElement>(null);
   const people = usePeopleSearch(search);
@@ -114,6 +119,7 @@ export function ChatSidebar({
           <SquarePen size={17} /><span>New group</span>
         </button>
       </header>
+      {chatFilter === "groups" && <button className="btn-secondary sidebar-communities" type="button" onClick={onCommunities}>Communities</button>}
       <div className="sidebar-search search-field">
         <Search size={17} aria-hidden="true" />
         <input ref={input} type="search" aria-label="Search people and chats" placeholder="Search people or chats" value={search} maxLength={191}
@@ -169,7 +175,7 @@ export function ChatSidebar({
           {people.users.map((person) => (
             <button type="button" className="person-row" key={person.id} onClick={() => onStartDirectChat(person.id)}>
               <Avatar name={person.name} image={person.avatarUrl} online={person.isOnline} size="sm" />
-              <strong>{person.name}</strong>
+              <span><strong>{person.name}</strong>{person.username && <span className="muted">@{person.username}</span>}</span>
             </button>
           ))}
         </>}

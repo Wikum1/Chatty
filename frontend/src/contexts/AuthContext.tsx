@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { apiFetch, sessionEndedEvent, updateMediaSession } from "@/lib/api";
 import type { User } from "@/lib/types";
+import { contactQuery, readContactLink } from "@/lib/contact-link";
 
 type AuthContextValue = {
   user: User | null;
@@ -113,7 +114,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     localStorage.setItem("chatty_token", data.token);
     setToken(data.token);
     setUser(data.user);
-    router.push("/chat");
+    router.push("/chat" + contactQuery(readContactLink(window.location.search)));
   }, [router]);
 
   const register = useCallback(async (name: string, email: string, password: string) => {
@@ -125,7 +126,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     localStorage.setItem("chatty_token", data.token);
     setToken(data.token);
     setUser(data.user);
-    router.push("/chat");
+    router.push("/chat" + contactQuery(readContactLink(window.location.search)));
   }, [router]);
 
   const logout = useCallback(async () => {

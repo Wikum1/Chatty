@@ -23,7 +23,7 @@ export function getChatDisplay(chat: Chat, currentUserId: number) {
     return {
       title: chat.title || "Group chat",
       image: chat.imageUrl || null,
-      subtitle: `${chat.members.length} members`
+      subtitle: chat.communityId ? (chat.privateChannel ? "Private channel" : "Public channel") : `${chat.members.length} members`
     };
   }
 

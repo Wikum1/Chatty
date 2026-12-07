@@ -27,14 +27,21 @@ const loginSchema = z.object({
 const publicUserSelect = {
   id: true,
   name: true,
+  username: true,
   email: true,
   avatarUrl: true,
+  coverAttachmentId: true,
   about: true,
   isOnline: true,
   lastSeen: true,
   createdAt: true,
   emailVerifiedAt: true
 };
+
+function presentAccount<T extends { id: number; coverAttachmentId: string | null }>(user: T) {
+  const { coverAttachmentId, ...fields } = user;
+  return { ...fields, coverUrl: coverAttachmentId ? `/api/media/covers/${user.id}` : null };
+}
 
 export async function register(req: Request, res: Response) {
   const data = registerSchema.parse(req.body);
@@ -52,7 +59,7 @@ export async function register(req: Request, res: Response) {
 
   const token = signToken({ userId: user.id, version: 0 });
   await trackSession(verifyToken(token), req.get("User-Agent"));
-  return res.status(201).json({ user, token });
+  return res.status(201).json({ user: presentAccount(user), token });
 }
 
 export async function login(req: Request, res: Response) {
@@ -89,7 +96,7 @@ export async function login(req: Request, res: Response) {
   });
   if (notice) emitToUser(user.id, "account:login-alert", notice);
   const { password: _password, ...safeUser } = user;
-  return res.json({ user: safeUser, token });
+  return res.json({ user: presentAccount(safeUser), token });
 }
 
 export async function me(req: Request, res: Response) {
@@ -99,7 +106,7 @@ export async function me(req: Request, res: Response) {
   });
   if (!user) throw new ApiError(401, "INVALID_SESSION", "Invalid or expired session");
 
-  return res.json({ user });
+  return res.json({ user: presentAccount(user) });
 }
 
 export async function logout(req: Request, res: Response) {

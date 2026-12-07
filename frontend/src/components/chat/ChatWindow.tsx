@@ -413,6 +413,8 @@ export function ChatWindow({
     try { localStorage.setItem(spamKey, String(enabled)); } catch {}
   }
   const membership = selectedChat.members.find((member) => member.userId === currentUser.id);
+  const channel = !!selectedChat.communityId;
+  const canPost = !channel || membership?.role === "ADMIN";
   const reportPeer = selectedChat.type === "DIRECT" ? selectedChat.members.find((member) => member.userId !== currentUser.id) : undefined;
 
   async function uploadFiles(files: FileList | null, kind?: UploadKind) {
@@ -432,6 +434,10 @@ export function ChatWindow({
   }
 
   function handleDrag(event: DragEvent<HTMLElement>, phase: "enter" | "over" | "leave" | "drop") {
+    if (!canPost) {
+      if (event.dataTransfer.types.includes("Files")) event.preventDefault();
+      return;
+    }
     if (!event.dataTransfer.types.includes("Files")) return;
     event.preventDefault();
     if (phase === "enter") {
@@ -629,7 +635,7 @@ export function ChatWindow({
       </div>}
       <header className="chat-header">
         <button type="button" onClick={onBackToChats} className="icon-button chat-back" aria-label="Back to chats" title="Back to chats"><ArrowLeft size={19} /></button>
-        <button type="button" className="chat-identity" onClick={onOpenDetails} aria-label={selectedChat.type === "GROUP" ? "Group info" : "Contact info"}>
+        <button type="button" className="chat-identity" onClick={onOpenDetails} aria-label={channel ? "Channel info" : selectedChat.type === "GROUP" ? "Group info" : "Contact info"}>
           <Avatar name={display.title} image={display.image} online={display.subtitle === "Online"} />
           <span>
             <span className="chat-title">{display.title}</span>
@@ -650,14 +656,14 @@ export function ChatWindow({
               className="icon-button" aria-label="Conversation actions" title="Conversation actions" aria-expanded={moreOpen}><MoreVertical size={20} /></button>
             {moreOpen && <div className="floating-menu">
               <button type="button" onClick={() => { setMoreOpen(false); moreTrigger.current?.focus(); onOpenDetails(); }}>
-                <Info size={17} /> {selectedChat.type === "GROUP" ? "Group info" : "Contact info"}
+                <Info size={17} /> {channel ? "Channel info" : selectedChat.type === "GROUP" ? "Group info" : "Contact info"}
               </button>
               <button type="button" onClick={() => { setMoreOpen(false); moreTrigger.current?.focus(); onOpenPins(); }}>
                 <Pin size={17} /> Pinned messages
               </button>
-              <button type="button" onClick={() => { setMoreOpen(false); moreTrigger.current?.focus(); setScheduling(true); }}>
+              {canPost && <button type="button" onClick={() => { setMoreOpen(false); moreTrigger.current?.focus(); setScheduling(true); }}>
                 <CalendarClock size={17} /> Scheduled messages
-              </button>
+              </button>}
               <button type="button" onClick={() => { setMoreOpen(false); moreTrigger.current?.focus(); tools.start(); }}>
                 <CheckSquare size={17} /> Select messages
               </button>
@@ -712,7 +718,7 @@ export function ChatWindow({
           <button className="btn-secondary danger-text" type="button" disabled={tools.busy} onClick={() => void tools.removeSelection()}>Delete for everyone</button>
         </div>
       </Dialog>}
-      {scheduling && <ScheduleDialog key={selectedChat.id} chatId={selectedChat.id} draft={text} onClose={() => setScheduling(false)}
+      {canPost && scheduling && <ScheduleDialog key={selectedChat.id} chatId={selectedChat.id} draft={text} onClose={() => setScheduling(false)}
         onScheduled={(content) => { if (content === text) onTextChange(""); }} />}
       {writing?.chatId === selectedChat.id && <AiTaskDialog kind="write" source={writing.source} currentDraft={text}
         onReplaceDraft={(replacement) => { if (text === writing.source) onTextChange(replacement); }} onClose={() => setWriting(null)} />}
@@ -1090,7 +1096,7 @@ export function ChatWindow({
         </div>
       </div>
 
-      <footer className="chat-footer">
+      {canPost ? <footer className="chat-footer">
         <div className="composer">
           <input
             key={`document:${chatId}`}
@@ -1185,7 +1191,7 @@ export function ChatWindow({
             </button>
           )}
         </div>
-      </footer>
+      </footer> : <footer className="chat-footer"><p className="channel-read-only muted">Only channel admins can post.</p></footer>}
     </section>
   );
 }

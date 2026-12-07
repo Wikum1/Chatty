@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { MessageType, type Message, type Prisma } from "@prisma/client";
 import { prisma } from "../prisma.js";
-import { authorizeChatAction, ensureChatMember, withChatLock } from "./chat-access.js";
+import { authorizeChatAction, ensureChannelPublisher, ensureChatMember, withChatLock } from "./chat-access.js";
 import { ApiError } from "../utils/api-error.js";
 import { readStructuredMessage, storedPollOptionCount, validateStructuredMessage } from "../utils/message-input.js";
 import { nextMessageVersion } from "./message-version.js";
@@ -130,7 +130,8 @@ export async function writeMessage(tx: Prisma.TransactionClient, input: Pick<Pri
   "chatId" | "senderId" | "content" | "type" | "replyToId" | "clientMessageId" | "requestFingerprint" |
   "sharedAttachmentId" | "forwarded" | "expiresAt">, upload?: { id: string; kind?: string }) {
   const { chatId, senderId } = input;
-  const chat = await tx.chat.findUniqueOrThrow({ where: { id: chatId }, select: { expirationSeconds: true } });
+  const chat = await tx.chat.findUniqueOrThrow({ where: { id: chatId }, select: { expirationSeconds: true, communityId: true } });
+  await ensureChannelPublisher(tx, chatId, senderId, chat.communityId);
   const chatExpiry = chat.expirationSeconds ? Date.now() + chat.expirationSeconds * 1000 : Infinity;
   const sourceExpiry = input.expiresAt instanceof Date ? input.expiresAt.getTime() : Infinity;
   const expiry = Math.min(chatExpiry, sourceExpiry);
@@ -142,7 +143,7 @@ export async function writeMessage(tx: Prisma.TransactionClient, input: Pick<Pri
   if (upload) {
     const linked = await tx.attachment.updateMany({
       where: {
-        id: upload.id, uploaderId: senderId, messageId: null, expiresAt: { gt: new Date() },
+        id: upload.id, uploaderId: senderId, messageId: null, story: null, expiresAt: { gt: new Date() },
         ...attachmentTypeFilter(created.type, upload.kind)
       },
       data: { messageId: created.id, expiresAt: null }

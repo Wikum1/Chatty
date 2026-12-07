@@ -38,6 +38,12 @@ export async function downloadAttachment(req: Request, res: Response, next: Next
     : null);
   if (!attachment) throw unavailable();
 
+  return serveStoredAttachment(req, res, next, attachment);
+}
+
+export async function serveStoredAttachment(req: Request, res: Response, next: NextFunction, attachment: {
+  storedPath: string; fileName: string; mimeType: string; size: number;
+}) {
   const file = await resolveStoredFile(attachment.storedPath);
   if (!file || file.size !== attachment.size || file.size > maxAttachmentBytes) throw unavailable();
 

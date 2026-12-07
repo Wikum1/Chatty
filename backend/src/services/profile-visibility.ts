@@ -1,7 +1,9 @@
 export const publicUserFields = {
   id: true,
   name: true,
+  username: true,
   avatarUrl: true,
+  coverAttachmentId: true,
   about: true,
   isOnline: true,
   lastSeen: true,
@@ -16,8 +18,8 @@ export function publicPresence<T extends { isOnline: boolean; showOnline: boolea
 }
 
 export function publicProfile<T extends {
-  isOnline: boolean; lastSeen: Date | null; showOnline: boolean; showLastSeen: boolean;
+  id: number; isOnline: boolean; lastSeen: Date | null; showOnline: boolean; showLastSeen: boolean; coverAttachmentId?: string | null;
 }>(user: T) {
-  const { showLastSeen, ...fields } = publicPresence(user);
-  return { ...fields, lastSeen: showLastSeen ? user.lastSeen : null };
+  const { showLastSeen, coverAttachmentId, ...fields } = publicPresence(user);
+  return { ...fields, lastSeen: showLastSeen ? user.lastSeen : null, coverUrl: coverAttachmentId ? `/api/media/covers/${user.id}` : null };
 }

@@ -37,9 +37,16 @@ enum AccountTokenPurpose {
   RESET_PASSWORD
 }
 
+enum ContactState {
+  PENDING
+  ACCEPTED
+  DECLINED
+}
+
 model User {
   id                   Int          @id @default(autoincrement())
   name                 String
+  username             String?      @unique @db.VarChar(24)
   email                String       @unique
   password             String
   emailVerifiedAt      DateTime?
@@ -52,6 +59,8 @@ model User {
   discoverable         Boolean      @default(true)
   deletedAt            DateTime?
   avatarUrl            String?
+  coverAttachmentId    String?      @unique
+  cover                Attachment?  @relation("ProfileCover", fields: [coverAttachmentId], references: [id], onDelete: SetNull)
   about                String       @default("Hey there! I am using Chatty.")
   isOnline             Boolean      @default(false)
   lastSeen             DateTime?
@@ -81,6 +90,27 @@ model User {
   loginEvents   LoginEvent[]
   filedReports  AbuseReport[] @relation("FiledReports")
   receivedReports AbuseReport[] @relation("ReceivedReports")
+  storyViews StoryView[]
+  communities CommunityMember[]
+  communityInvitations CommunityMember[] @relation("CommunityInviter")
+  contactsAsLower ContactLink[] @relation("ContactLower")
+  contactsAsHigher ContactLink[] @relation("ContactHigher")
+}
+
+model ContactLink {
+  lowerUserId Int
+  higherUserId Int
+  requestedByLower Boolean
+  closeForLower Boolean @default(false)
+  closeForHigher Boolean @default(false)
+  state ContactState @default(PENDING)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  lower User @relation("ContactLower", fields: [lowerUserId], references: [id], onDelete: Cascade)
+  higher User @relation("ContactHigher", fields: [higherUserId], references: [id], onDelete: Cascade)
+
+  @@id([lowerUserId, higherUserId])
+  @@index([higherUserId, state, updatedAt])
 }
 
 model AbuseReport {
@@ -135,6 +165,8 @@ model Chat {
   type              ChatType @default(DIRECT)
   title             String?
   imageUrl          String?
+  communityId       Int?
+  privateChannel    Boolean   @default(false)
   createdById       Int?
   latestMessageId   Int?
   syncVersion       Int      @default(0)
@@ -148,9 +180,39 @@ model Chat {
   messages      Message[]          @relation("ChatMessages")
   schedules     ScheduledMessage[]
   callRecords   CallRecord[]
+  community     Community? @relation(fields: [communityId], references: [id], onDelete: Restrict)
 
   @@index([createdById])
   @@index([latestMessageId])
+  @@index([communityId, privateChannel, id])
+}
+
+model Community {
+  id          Int @id @default(autoincrement())
+  title       String @db.VarChar(100)
+  description String @default("") @db.VarChar(400)
+  public      Boolean @default(false)
+  createdAt   DateTime @default(now())
+  members CommunityMember[]
+  channels Chat[]
+
+  @@index([public, id])
+}
+
+model CommunityMember {
+  communityId Int
+  userId      Int
+  invitedById Int?
+  role        MemberRole @default(MEMBER)
+  joinedAt    DateTime?
+  bannedAt    DateTime?
+  community  Community @relation(fields: [communityId], references: [id], onDelete: Cascade)
+  user       User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  invitedBy  User? @relation("CommunityInviter", fields: [invitedById], references: [id], onDelete: SetNull)
+
+  @@id([communityId, userId])
+  @@index([userId, joinedAt])
+  @@index([invitedById, userId])
 }
 
 model ChatMember {
@@ -262,13 +324,29 @@ model Story {
   userId    Int
   content   String   @db.VarChar(400)
   private   Boolean  @default(false)
+  closeOnly Boolean  @default(false)
+  attachmentId String? @unique
   isStatus  Boolean  @default(false)
   createdAt DateTime @default(now())
   expiresAt DateTime
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  attachment Attachment? @relation(fields: [attachmentId], references: [id], onDelete: SetNull)
+  views StoryView[]
 
   @@index([userId, expiresAt])
   @@index([expiresAt])
+}
+
+model StoryView {
+  storyId Int
+  viewerId Int
+  seenAt DateTime @default(now())
+  reaction String? @db.VarChar(16)
+  story Story @relation(fields: [storyId], references: [id], onDelete: Cascade)
+  viewer User @relation(fields: [viewerId], references: [id], onDelete: Cascade)
+
+  @@id([storyId, viewerId])
+  @@index([viewerId])
 }
 
 model Reaction {
@@ -313,6 +391,8 @@ model Attachment {
   uploader User      @relation(fields: [uploaderId], references: [id], onDelete: Restrict)
   message  Message?  @relation(fields: [messageId], references: [id], onDelete: SetNull)
   sharedBy Message[] @relation("SharedAttachment")
+  story Story?
+  coverFor User? @relation("ProfileCover")
 
   @@index([uploaderId])
   @@index([expiresAt])

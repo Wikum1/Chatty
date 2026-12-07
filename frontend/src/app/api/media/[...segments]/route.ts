@@ -11,9 +11,9 @@ const responseHeaders = [
 async function proxyMedia(request: Request, { params }: MediaRoute) {
   const { segments } = await params;
   const session = segments.length === 1 && segments[0] === "session";
-  const message = segments.length === 2 && segments[0] === "messages" && /^\d+$/.test(segments[1]);
+  const media = segments.length === 2 && ["messages", "stories", "covers"].includes(segments[0]) && /^\d+$/.test(segments[1]);
   const mutating = request.method === "POST" || request.method === "DELETE";
-  if (mutating ? !session : !message) return new Response(null, { status: 404 });
+  if (mutating ? !session : !media) return new Response(null, { status: 404 });
 
   const base = process.env.CHATTY_API_URL || process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000/api";
   const target = `${base.replace(/\/+$/, "")}/media/${segments.join("/")}`;

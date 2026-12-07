@@ -14,6 +14,9 @@ import { CallHistoryDialog, useMissedCalls } from "./CallHistoryDialog";
 import { ChatSidebar, WorkspaceNav, type ChatFilter } from "./ChatSidebar";
 import { ChatWindow } from "./ChatWindow";
 import { AiAssistantDialog } from "./AiDialogs";
+import { ContactsDialog } from "./ContactsDialog";
+import { CommunitiesDialog } from "./CommunitiesDialog";
+import { contactQuery, readContactLink } from "@/lib/contact-link";
 import { ConversationDetails, GroupDialog, ProfileDialog, type ProfileFields } from "./WorkspaceDialogs";
 import { useChatDraft } from "./useChatDraft";
 import { useChatTimeline } from "./useChatTimeline";
@@ -45,7 +48,8 @@ export function ChatLayout() {
   const [search, setSearch] = useState("");
   const [typingText, setTypingText] = useState("");
   const [chatFilter, setChatFilter] = useState<ChatFilter>("chats");
-  const [dialog, setDialog] = useState<"profile" | "account" | "group" | "details" | "stars" | "notifications" | "stories" | "calls" | "assistant" | null>(null);
+  const [dialog, setDialog] = useState<"profile" | "account" | "group" | "details" | "stars" | "notifications" | "stories" | "calls" | "assistant" | "contacts" | "communities" | null>(null);
+  const [contactLink, setContactLink] = useState<ReturnType<typeof readContactLink>>(null);
   const [initialTab, setInitialTab] = useState<ConversationTab>("about");
   const [chatPreferences, setChatPreferences] = useState<{ id: number; value: ChatPreferences } | null>(null);
   const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -75,7 +79,14 @@ export function ChatLayout() {
   }, [selectedChatId, token, setError]);
 
   useEffect(() => {
-    if (!isLoading && !user) router.push("/login");
+    if (isLoading) return;
+    const link = readContactLink(window.location.search);
+    if (!user) router.replace("/login" + contactQuery(link));
+    else if (link) {
+      setContactLink(link);
+      setDialog("contacts");
+      window.history.replaceState(window.history.state, "", window.location.pathname);
+    }
   }, [isLoading, user, router]);
 
   const loadChats = useCallback(async () => {
@@ -87,10 +98,12 @@ export function ChatLayout() {
     setChats(data.chats);
     setListStatus("ready");
     const selectedId = viewedChatRef.current;
-    if (selectedId === undefined) return;
-    const selected = data.chats.find((chat) => chat.id === selectedId) ?? null;
-    if (!selected) viewedChatRef.current = undefined;
-    setSelectedChat(selected);
+    if (selectedId !== undefined) {
+      const selected = data.chats.find((chat) => chat.id === selectedId) ?? null;
+      if (!selected) viewedChatRef.current = undefined;
+      setSelectedChat(selected);
+    }
+    return data.chats;
   }, []);
 
   const scheduleLoadChats = useCallback(
@@ -390,8 +403,8 @@ export function ChatLayout() {
 
   if (isLoading || !user) return <WorkspaceSkeleton />;
 
-  function openChat(chatId: number) {
-    const chat = chats.find((item) => item.id === chatId);
+  function openChat(chatId: number, list = chats) {
+    const chat = list.find((item) => item.id === chatId);
     if (!chat || !user) {
       setError("This conversation is no longer available.");
       scheduleLoadChats();
@@ -415,7 +428,7 @@ export function ChatLayout() {
         <WorkspaceNav currentUser={user} filter={chatFilter} onFilterChange={setChatFilter} onSettings={() => setDialog("profile")}
           onStarred={() => setDialog("stars")} onNotifications={() => setDialog("notifications")}
           onStories={() => setDialog("stories")} unread={notifications.unread}
-          onCalls={() => setDialog("calls")} missedCalls={missedCalls} onAssistant={() => setDialog("assistant")} />
+          onCalls={() => setDialog("calls")} missedCalls={missedCalls} onAssistant={() => setDialog("assistant")} onContacts={() => setDialog("contacts")} />
           <ChatSidebar
             currentUser={user}
             chats={filteredChats}
@@ -429,6 +442,7 @@ export function ChatLayout() {
             onSelectChat={selectChat}
             onStartDirectChat={startDirectChat}
             onCreateGroup={() => setDialog("group")}
+            onCommunities={() => setDialog("communities")}
             onTogglePin={togglePin}
             onToggleArchive={toggleArchive}
           />
@@ -478,6 +492,11 @@ export function ChatLayout() {
       {call && calling.current && <CallPanel key={call.id} call={call} session={calling.current} peer={peer || undefined} />}
       {dialog === "calls" && <CallHistoryDialog user={user} onClose={() => setDialog(null)} onOpen={openChat} />}
       {dialog === "assistant" && <AiAssistantDialog key={user.id} userId={user.id} onClose={() => setDialog(null)} />}
+      {dialog === "contacts" && <ContactsDialog initialContact={contactLink} onChat={startDirectChat}
+        onClose={() => { setContactLink(null); setDialog(null); }} />}
+      {dialog === "communities" && <CommunitiesDialog userId={user.id} onClose={() => setDialog(null)} onOpen={async (id) => {
+        openChat(id, await loadChats());
+      }} />}
       {dialog === "profile" && <ProfileDialog user={user} onSave={updateProfile} onLogout={logout}
         onClose={() => setDialog(null)} onAccountSettings={() => setDialog("account")} />}
       {dialog === "account" && <AccountSettings preferences={notifications.preferences} onSave={notifications.save} onClose={() => setDialog(null)} />}
@@ -486,7 +505,8 @@ export function ChatLayout() {
       {dialog === "stories" && <StoriesDialog user={user} onClose={() => setDialog(null)} />}
       {dialog === "group" && <GroupDialog onCreate={createGroup} onClose={() => setDialog(null)} />}
       {dialog === "details" && selectedChat && <ConversationDetails key={selectedChat.id}
-        chat={selectedChat} user={user} onClose={() => setDialog(null)} onRefresh={loadChats}
+        chat={selectedChat} user={user} onClose={() => setDialog(null)} onRefresh={async () => { await loadChats(); }}
+        onCommunities={() => setDialog("communities")}
         onLeave={() => handleAccessLost(selectedChat.id)} initialTab={initialTab} preferences={preferences}
         onPreferences={(value) => { setChatPreferences({ id: selectedChat.id, value }); scheduleLoadChats(0); }} />}
     </main>

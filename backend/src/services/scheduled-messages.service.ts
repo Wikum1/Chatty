@@ -1,7 +1,7 @@
 import { prisma } from "../prisma.js";
 import { emitToUser, publishChat, publishMessage } from "../socket/realtime.js";
 import { ApiError } from "../utils/api-error.js";
-import { authorizeChatAction, ensureChatMember, withChatLock } from "./chat-access.js";
+import { authorizeChatAction, ensureChannelPublisher, ensureChatMember, withChatLock } from "./chat-access.js";
 import { removeMessage, writeMessage } from "./message.service.js";
 import { validateStructuredMessage } from "../utils/message-input.js";
 
@@ -25,6 +25,7 @@ export async function listScheduled(chatId: number, senderId: number, after?: st
 export async function scheduleMessage(chatId: number, senderId: number, id: string, value: string, sendAt: Date) {
   return withChatLock(chatId, async (tx) => {
     await authorizeChatAction(tx, chatId, senderId);
+    await ensureChannelPublisher(tx, chatId, senderId);
     const existing = await tx.scheduledMessage.findFirst({ where: { id, chatId, senderId } });
     if (existing) {
       const card = validateStructuredMessage(value, "TEXT");

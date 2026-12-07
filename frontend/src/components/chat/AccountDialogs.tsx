@@ -7,7 +7,7 @@ import { Dialog } from "@/components/common/Dialog";
 import { EmptyState, ListSkeleton } from "@/components/common/Feedback";
 import { useSocket } from "@/contexts/SocketContext";
 import { useToast } from "@/contexts/ToastContext";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, uploadChatFile } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
 import { AccountSecurity } from "./AccountSecurity";
 import { getChatDisplay } from "@/lib/chat";
@@ -18,7 +18,27 @@ import { usePaged } from "./usePaged";
 type Notice = { id: number; readAt: string | null; message: Message };
 type Session = { id: string; current: boolean; userAgent: string; createdAt: string; expiresAt: string };
 type Person = Pick<User, "id" | "name" | "avatarUrl">;
-type Story = { id: number; userId: number; user: Person; content: string; private: boolean; isStatus: boolean; expiresAt: string };
+type Story = { id: number; userId: number; user: Person; content: string; private: boolean; closeOnly: boolean; isStatus: boolean;
+  expiresAt: string; viewed: boolean; reaction: string | null; media?: { mimeType: string; url: string; fileName: string } | null };
+
+const storyAudiences = { chats: "People I share a chat with", close: "Close friends", private: "Only me" } as const;
+type StoryAudience = keyof typeof storyAudiences;
+const storyAudience = (value: StoryAudience) => ({ private: value === "private", closeOnly: value === "close" });
+
+function StoryViewers({ storyId }: { storyId: number }) {
+  const page = usePaged<{ viewerId: number; viewer: Person; reaction: string | null; seenAt: string }>(`/users/stories/${storyId}/views`);
+  return <div className="feature-list" aria-label="Story viewers">
+    {page.busy && <p className="muted" role="status">Loading viewers…</p>}
+    {!page.busy && !page.error && !page.entries.length && <p className="muted">No views yet.</p>}
+    {page.entries.map(({ viewerId, viewer, reaction, seenAt }) => <div key={viewerId} className="feature-inline">
+      <Avatar name={viewer.name} image={viewer.avatarUrl} size="sm" />
+      <strong>{viewer.name}</strong><time className="muted text-sm" dateTime={seenAt}>{new Date(seenAt).toLocaleTimeString()}</time>
+      {reaction && <span className="muted text-sm">{reaction.toLowerCase()}</span>}
+    </div>)}
+    {page.hasMore && <button className="btn-secondary" type="button" disabled={page.busy} onClick={() => void page.more()}>Load more viewers</button>}
+    {page.error && <p className="form-error" role="alert">{page.error}</p>}
+  </div>;
+}
 
 export function NotificationCenter({ onClose, chats, user, onOpen }: {
   onClose: () => void; chats: Chat[]; user: User; onOpen: (chatId: number) => void;
@@ -219,11 +239,15 @@ export function AccountSettings({ preferences, onSave, onClose }: {
 }
 
 export function StoriesDialog({ user, onClose }: { user: User; onClose: () => void }) {
+  const { mediaReady } = useAuth();
   const [stories, setStories] = useState<Story[] | null>(null);
-  const [privateStory, setPrivate] = useState(false);
+  const [audience, setAudience] = useState<StoryAudience>("chats");
   const [content, setContent] = useState("");
   const [kind, setKind] = useState("story");
   const [busy, setBusy] = useState(false);
+  const [open, setOpen] = useState<number | null>(null);
+  const [viewers, setViewers] = useState<number | null>(null);
+  const [file, setFile] = useState<File | null>(null);
   const [revision, setRevision] = useState(0);
   const [error, setError] = useState("");
 
@@ -238,13 +262,12 @@ export function StoriesDialog({ user, onClose }: { user: User; onClose: () => vo
     return () => { controller.abort(); clearInterval(timer); };
   }, [revision]);
 
-  async function mutate(path: string, method: string, body?: object) {
+  async function mutate(action: () => Promise<unknown>) {
     if (busy) return;
     setBusy(true);
     setError("");
     try {
-      await apiFetch(path, { method, body: body ? JSON.stringify(body) : undefined });
-      if (method === "POST") setContent("");
+      await action();
       setRevision((value) => value + 1);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not update the story.");
@@ -252,22 +275,34 @@ export function StoriesDialog({ user, onClose }: { user: User; onClose: () => vo
       setBusy(false);
     }
   }
+  const change = (path: string, method: string, body?: object) => apiFetch(path, {
+    method, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(15000)
+  });
 
-  return <Dialog title="Status and stories" onClose={onClose} description="Text updates expire after 24 hours.">
+  return <Dialog title="Status and stories" onClose={onClose} description="Updates expire after 24 hours.">
     <form className="dialog-fields" onSubmit={(event) => {
       event.preventDefault();
-      void mutate("/users/stories", "POST", { content, private: privateStory, isStatus: kind === "status" });
+      const form = event.currentTarget;
+      void mutate(async () => {
+        if (file && file.size > 25 * 1024 * 1024) throw Error("Story media must be 25 MiB or smaller.");
+        const attachmentId = kind === "story" && file ? (await uploadChatFile(file, "media", AbortSignal.timeout(25000))).file.id : undefined;
+        await change("/users/stories", "POST", { content, ...storyAudience(audience), isStatus: kind === "status", attachmentId });
+        setContent(""); setFile(null); form.reset();
+      });
     }}>
-      <label className="field-label">Update type<select className="form-input" value={kind} onChange={(event) => setKind(event.target.value)}>
+      <label className="field-label">Update type<select className="form-input" value={kind} onChange={(event) => { setKind(event.target.value); setFile(null); }}>
         <option value="story">Story</option><option value="status">My status</option>
       </select></label>
       <label className="field-label">Update<textarea className="form-input" rows={3} maxLength={400}
-        value={content} onChange={(event) => setContent(event.target.value)} required /></label>
-      <label className="field-label">Audience<select className="form-input" value={privateStory ? "private" : "chats"}
-        onChange={(event) => setPrivate(event.target.value === "private")}>
-        <option value="chats">People I share a chat with</option><option value="private">Only me</option>
+        value={content} onChange={(event) => setContent(event.target.value)} required={!file} /></label>
+      {kind === "story" && <label className="field-label">Photo or video
+        <input className="form-input" type="file" accept="image/*,video/*" disabled={busy} onChange={(event) => setFile(event.target.files?.[0] ?? null)} />
+      </label>}
+      <label className="field-label">Audience<select className="form-input" value={audience}
+        onChange={(event) => setAudience(event.target.value as StoryAudience)}>
+        {Object.entries(storyAudiences).map(([key, title]) => <option value={key} key={key}>{title}</option>)}
       </select></label>
-      <button type="submit" className="btn-primary" disabled={busy || !content.trim()}>{kind === "status" ? "Set status" : "Post story"}</button>
+      <button type="submit" className="btn-primary" disabled={busy || (!content.trim() && !file)}>{kind === "status" ? "Set status" : "Post story"}</button>
     </form>
     {!stories && !error && <ListSkeleton rows={2} label="Loading stories" />}
     {stories?.length === 0 && <EmptyState title="No current updates" icon={Sparkles} />}
@@ -276,13 +311,33 @@ export function StoriesDialog({ user, onClose }: { user: User; onClose: () => vo
         <div className="feature-inline"><Avatar name={story.user.name} image={story.user.avatarUrl} size="sm" />
           <strong>{story.user.name}</strong><span className="muted text-sm">{story.isStatus ? "Status" : "Story"}</span>
         </div>
-        <p className="feature-wrap">{story.content}</p>
+        {(story.userId === user.id || open === story.id) ? <>
+          {story.content && <p className="feature-wrap">{story.content}</p>}
+          {mediaReady && story.media && (story.media.mimeType.startsWith("video/")
+            ? <video className="story-media" controls playsInline src={story.media.url} />
+            : <img className="story-media" src={story.media.url} alt={story.media.fileName} />)}
+        </> : <button className="btn-secondary" type="button" disabled={busy} onClick={() => void mutate(async () => {
+          await change(`/users/stories/${story.id}/views`, "POST", {}); setOpen(story.id);
+        })}>{story.viewed ? "View again" : "View update"}</button>}
         <span className="muted text-sm">Expires {new Date(story.expiresAt).toLocaleString()}</span>
         {story.userId === user.id && <div className="feature-actions">
-          <button className="btn-secondary" type="button" disabled={busy} onClick={() => void mutate("/users/stories/" + story.id,
-            "PATCH", { private: !story.private })}>{story.private ? "Share with my chats" : "Make private"}</button>
+          <label className="field-label">Audience<select className="form-input" disabled={busy}
+            value={story.private ? "private" : story.closeOnly ? "close" : "chats"} onChange={(event) => {
+              const selection = storyAudience(event.target.value as StoryAudience);
+              void mutate(() => change(`/users/stories/${story.id}`, "PATCH", selection));
+            }}>
+            {Object.entries(storyAudiences).map(([key, label]) => <option value={key} key={key}>{label}</option>)}
+          </select></label>
+          <button className="btn-secondary" type="button" aria-expanded={viewers === story.id}
+            onClick={() => setViewers(viewers === story.id ? null : story.id)}>Viewers</button>
           <button className="btn-secondary danger-text" type="button" disabled={busy}
-            onClick={() => void mutate("/users/stories/" + story.id, "DELETE")}>Remove update</button>
+            onClick={() => void mutate(() => change("/users/stories/" + story.id, "DELETE"))}>Remove update</button>
+        </div>}
+        {viewers === story.id && story.userId === user.id && <StoryViewers key={story.id} storyId={story.id} />}
+        {open === story.id && story.userId !== user.id && <div className="feature-actions" aria-label="Story reactions">
+          {(["LIKE", "HEART", "WOW"] as const).map((value) => <button key={value} className="btn-secondary" type="button"
+            aria-pressed={story.reaction === value} disabled={busy} onClick={() => void mutate(() => change(`/users/stories/${story.id}/views`, "POST",
+              { reaction: story.reaction === value ? null : value }))}>{ { LIKE: "Like", HEART: "Heart", WOW: "Wow" }[value] }</button>)}
         </div>}
       </article>)}
     </div>

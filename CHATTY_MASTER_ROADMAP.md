@@ -24,7 +24,7 @@ The December 7 baseline rerun passed all 45 backend tests, both production build
 | Milestone | Status | Acceptance criteria |
 | --- | --- | --- |
 | M9 Account security and privacy | Implemented. Local migrations verified, email delivery tested with a mock. | Single-use email verification and reset with safe sessions, authenticator enrollment and recovery codes, login history and alerts, scoped export and deletion, private reporting and privacy controls. Document the separate E2EE phase and threat model. |
-| M10 Advanced social | Partial foundation | Unique usernames and QR contacts, friend and contact management, profile cover and biography, media stories and close friends, viewer and reaction access, communities and channels with safe discovery and moderation. Test visibility, membership, invites and blocking across accounts. |
+| M10 Advanced social | Implemented and verified on disposable MySQL and Edge. Local migration verified. | Unique usernames and QR contacts, friend and contact management, profile cover and biography, media stories and close friends, viewer and reaction access, communities and channels with safe discovery and moderation. Test visibility, membership, invites and blocking across accounts. |
 | M11 Advanced messaging | Partial foundation | Add GIFs, user sticker packs, edit-history policy, chat folders, mentions, group permissions, scheduled media, and media compression. Demonstrate multi-device convergence and backup/restore against disposable data. |
 | M12 Advanced calling | Partial foundation | Keep one-to-one recovery, quality and PiP. Verify relay and supported devices, then use an SFU for group calling with authenticated membership, revocation, and load tests. Verify supported captions, noise suppression, blur and backgrounds with graceful capability fallback. |
 | M13 Advanced AI | Partial foundation | Add consented voice, images, document summaries, generated stickers, translation and meeting summaries. Verify Sinhala, Tamil, and English support in each claimed mode. Keep credentials backend-only and test consent, provider errors, privacy, and quotas with mocks. |
@@ -58,3 +58,18 @@ Changes to an existing deployment need a reviewed additive SQL migration, a veri
 1. Add unique usernames, contact sharing and contact relationships. Keep anonymous and blocked discovery limited and leave established chats available.
 2. Add profile covers and media stories with protected attachment access, contact-based and close-friend visibility, reactions and viewer lists.
 3. Add community and channel membership, invitations and posting roles. Test privacy, moderation and revocation across all entry points.
+
+### M10 verification and operating limits
+
+- Added normalized unique usernames, locally generated QR contact cards, contact requests and close-friend controls. Contacts must accept a request, and blocking removes the relationship and any pending private community invitation between those two accounts.
+- Added profile covers and protected photo and video stories. Story media follows the same audience and expiry rules as its story, and only the author can list viewers and their reactions.
+- Added public and invitation-only communities, public and private channels, channel publication roles, and community bans. Removing a member revokes channel history access. Reporting uses the account and message report flow from M9.
+- The M10 SQL adds four tables plus nullable links or safe defaults on `User`, `Chat`, and `Story`. After a verified private backup of local `chatty_db`, the additive migration ran successfully. Existing column checksums matched across all 18 prior tables and Prisma reported no drift.
+- All 53 backend checks passed on disposable MySQL. Both builds, TypeScript and frontend lint passed. Edge smoke passed at 390 px and 1440 px for contact links, requests, close-friend stories, viewer lists and channel posting roles.
+- QR rendering and its destination were verified in Edge. A physical camera scan remains unverified. Public channels can be joined by members of the parent community. Platform-wide reports are stored for the M15 moderation dashboard.
+
+### M11 work order
+
+1. Add private chat folders, message edit history, group mentions and granular group permissions using existing membership and message locks.
+2. Add GIF and custom sticker workflows, scheduled media and media compression through the validated attachment pipeline.
+3. Add account-scoped chat backup and restore with an explicit data format and integrity checks. Verify multi-device convergence and retries against disposable data.

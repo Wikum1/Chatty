@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch } from "@/lib/api";
 
-type Page<T> = { entries: T[]; before?: number };
+type Page<T> = { entries: T[]; before?: string | number | null };
 type View<T> = Page<T> & { path: string };
 
 export function usePaged<T>(path: string) {
@@ -36,7 +36,7 @@ export function usePaged<T>(path: string) {
     setBusy(true);
     setError("");
     try {
-      const page = await apiFetch<Page<T>>(path + (path.includes("?") ? "&" : "?") + "before=" + view.before,
+      const page = await apiFetch<Page<T>>(path + (path.includes("?") ? "&" : "?") + "before=" + encodeURIComponent(view.before),
         { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]) });
       if (!controller.signal.aborted) setView({ path, before: page.before, entries: [...view.entries, ...page.entries] });
     } catch (cause) {

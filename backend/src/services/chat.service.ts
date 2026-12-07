@@ -119,8 +119,9 @@ export async function createGroupChat(ownerId: number, title: string, memberIds:
 export async function addMemberToGroup(chatId: number, requesterId: number, userId: number) {
   return withChatLock(chatId, async (tx) => {
     const requester = await ensureChatMember(chatId, requesterId, tx);
-    const chat = await tx.chat.findUniqueOrThrow({ where: { id: chatId }, select: { type: true } });
+    const chat = await tx.chat.findUniqueOrThrow({ where: { id: chatId }, select: { type: true, communityId: true } });
     if (chat.type !== "GROUP") throw new ApiError(403, "GROUP_REQUIRED", "Membership changes require a group chat");
+    if (chat.communityId) throw new ApiError(403, "COMMUNITY_CHANNEL", "Manage channel membership from Communities.");
     if (requester.role !== "ADMIN") throw new ApiError(403, "GROUP_ADMIN_REQUIRED", "Only group admins can add members");
     await lockActiveUsers(tx, [requesterId, userId]);
     return tx.chatMember.create({ data: { chatId, userId } });
@@ -130,8 +131,9 @@ export async function addMemberToGroup(chatId: number, requesterId: number, user
 export async function removeMemberFromGroup(chatId: number, requesterId: number, userId: number) {
   return withChatLock(chatId, async (tx) => {
     const requester = await ensureChatMember(chatId, requesterId, tx);
-    const chat = await tx.chat.findUniqueOrThrow({ where: { id: chatId }, select: { type: true } });
+    const chat = await tx.chat.findUniqueOrThrow({ where: { id: chatId }, select: { type: true, communityId: true } });
     if (chat.type !== "GROUP") throw new ApiError(403, "GROUP_REQUIRED", "Membership changes require a group chat");
+    if (chat.communityId) throw new ApiError(403, "COMMUNITY_CHANNEL", "Manage channel membership from Communities.");
     if (requester.role !== "ADMIN" && requesterId !== userId) {
       throw new ApiError(403, "GROUP_ADMIN_REQUIRED", "Only group admins can remove another member");
     }
