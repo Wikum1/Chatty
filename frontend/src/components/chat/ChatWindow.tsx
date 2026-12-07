@@ -17,6 +17,7 @@ import {
   ListChecks,
   MessageCircle,
   FileText,
+  Flag,
   Headphones,
   Image as ImageIcon,
   Star,
@@ -54,6 +55,7 @@ import { useMessageTools } from "./useMessageTools";
 import { ScheduleDialog } from "./ScheduleDialog";
 import { AiTaskDialog } from "./AiDialogs";
 import { AdvancedAiDialog } from "./AdvancedAiDialog";
+import { ReportDialog, type ReportTarget } from "./ReportDialog";
 import { aiTextLimit, canShareText, chooseAiText, type AiTextMessage } from "@/lib/ai";
 
 type Props = {
@@ -189,6 +191,7 @@ export function ChatWindow({
   const [advancedAi, setAdvancedAi] = useState<{ chatId: number; kind: "summary" | "search"; messages: AiTextMessage[] } | null>(null);
   const [jump, setJump] = useState<number | null>(null);
   const [spamWarnings, setSpamWarnings] = useState(false);
+  const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
   const spamKey = `chatty:spam-warnings:${currentUser.id}`;
   useEffect(() => {
     function restore() {
@@ -288,6 +291,7 @@ export function ChatWindow({
       dragDepth.current = 0;
       setConfirmBlock(false);
       setWriting(null);
+      setReportTarget(null);
       setAdvancedAi(null);
       setJump(null);
       setScheduling(false);
@@ -409,6 +413,7 @@ export function ChatWindow({
     try { localStorage.setItem(spamKey, String(enabled)); } catch {}
   }
   const membership = selectedChat.members.find((member) => member.userId === currentUser.id);
+  const reportPeer = selectedChat.type === "DIRECT" ? selectedChat.members.find((member) => member.userId !== currentUser.id) : undefined;
 
   async function uploadFiles(files: FileList | null, kind?: UploadKind) {
     const selectedFiles = Array.from(files ?? []);
@@ -613,7 +618,7 @@ export function ChatWindow({
       onDragEnter={(event) => handleDrag(event, "enter")} onDragOver={(event) => handleDrag(event, "over")}
       onDragLeave={(event) => handleDrag(event, "leave")} onDrop={(event) => handleDrag(event, "drop")}
       onKeyDown={(event) => {
-        if (event.key !== "Escape" || toolPanel || confirmBlock || scheduling || writing?.chatId === chatId || activeAi || tools.modal) return;
+        if (event.key !== "Escape" || toolPanel || confirmBlock || scheduling || writing?.chatId === chatId || activeAi || reportTarget || tools.modal) return;
         if (moreOpen) { setMoreOpen(false); moreTrigger.current?.focus(); }
         else if (attachMenuOpen) { setAttachMenuOpen(false); attachTrigger.current?.focus(); }
         else if (searchOpen) { setMessageQuery(""); setSearchOpen(false); searchTrigger.current?.focus(); }
@@ -671,6 +676,9 @@ export function ChatWindow({
               {selectedChat.type === "DIRECT" && <button type="button" className="danger-text" onClick={() => {
                 setMoreOpen(false); moreTrigger.current?.focus(); setConfirmBlock(true);
               }}><ShieldX size={17} />Block user</button>}
+              {reportPeer && <button type="button" onClick={() => {
+                setMoreOpen(false); moreTrigger.current?.focus(); setReportTarget({ chatId: selectedChat.id, targetUserId: reportPeer.userId });
+              }}><Flag size={17} /> Report account</button>}
             </div>}
           </div>
         </div>
@@ -708,6 +716,7 @@ export function ChatWindow({
         onScheduled={(content) => { if (content === text) onTextChange(""); }} />}
       {writing?.chatId === selectedChat.id && <AiTaskDialog kind="write" source={writing.source} currentDraft={text}
         onReplaceDraft={(replacement) => { if (text === writing.source) onTextChange(replacement); }} onClose={() => setWriting(null)} />}
+      {reportTarget?.chatId === selectedChat.id && <ReportDialog target={reportTarget} onClose={() => setReportTarget(null)} />}
       {activeAi && <AdvancedAiDialog kind={activeAi.kind} chatId={activeAi.chatId} messages={activeAi.messages}
         initialQuery={activeAi.kind === "search" ? messageQuery : undefined} stale={staleAi} onClose={() => setAdvancedAi(null)}
         onJump={(id) => {
@@ -1041,6 +1050,7 @@ export function ChatWindow({
                   onReact={onReactToMessage}
                   spamWarnings={spamWarnings}
                   onSummarize={() => openAi("summary", [message])}
+                  onReport={() => setReportTarget({ chatId: selectedChat.id, targetUserId: message.senderId, messageId: message.id })}
                   draftLength={text.length}
                   onAddAiReply={(reply) => {
                     const updated = text ? `${text}\n${reply}` : reply;

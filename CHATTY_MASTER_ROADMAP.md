@@ -1,0 +1,60 @@
+# Chatty master roadmap
+
+Chatty keeps one Next.js and TypeScript client with an Express, Socket.IO, Prisma, and MySQL backend. Android, iOS, Windows, and macOS share the same web codebase. The existing design and communication features are the starting point. Desktop and mobile installation, offline launch, system push, and hosting have their own acceptance gates below.
+
+## Baseline audit
+
+The baseline is `development` at `6656425` after Milestone 8. The audit covered application source, the API and Socket.IO entry points, frontend routes and storage, dependencies and tests, Git history, and database setup. Relevant history includes private attachments (`45f4ec5`), authorization and sessions (`d1c8b3c`), offline delivery (`e2edeca`), the visual design (`59b210a`), advanced messaging (`391b058`), one-to-one calling (`1de9600`), and the two AI phases (`2d17be7`, `6656425`).
+
+| Area | Existing behavior and evidence | Gap |
+| --- | --- | --- |
+| Accounts | Password sign-in, bearer sessions, server-side individual revocation, active device listing, presence privacy and blocking | Identity and credential recovery, MFA, login history, deletion and export, reporting. The browser currently stores a bearer token accessible to same-origin script. Rate limits and media sessions are process-local. |
+| Chat and social | Direct and group chat, basic group administration, user search, profile details, text stories and statuses, forwarding, stars, pins, scheduled text, and disappearing messages | Friend and community models, channels, richer stories, edit audit policy, folder organization, and scheduled media. |
+| Storage and offline | Ownership-checked local media, MIME and container validation, range playback, IndexedDB outbox, per-chat drafts, replay-safe send, incremental synchronization, pagination, receipts | Installable shell, offline read access and eviction policy, account cleanup, object storage, backup and restore, and deployable migration history. |
+| Calling | One-to-one voice, video, screen sharing, ICE restart, control of the active endpoint, configurable TURN credentials, history and missed calls, quality feedback and browser-dependent PiP | Real relay and device validation, group SFU, captions and effects. Active calls currently depend on a single backend process. |
+| AI | Gemini and Groq adapters, assistant, smart reply, translation, writing, summaries, transcription, local spam heuristics, and scoped search by meaning | Live credentials and approved provider verification. Voice and vision work needs capability checks and per-request consent. |
+| PWA and infrastructure | Responsive web design, foreground browser notifications, `/health`, local backend and frontend configuration | Manifest, service worker, OS installation, durable push subscriptions, repeatable deployment and monitoring. |
+
+`backend/prisma/schema.prisma` defines the live data model. The existing incremental SQL is in `backend/prisma/updates/`. `database/init.sql` provisions a development database and role. Production needs separate runtime and migration grants and a documented upgrade and rollback path. Baseline Prisma validation and the read-only comparison found no drift on local `chatty_db`.
+
+The December 7 baseline rerun passed all 45 backend tests, both production builds and TypeScript checks, and full frontend ESLint with zero warnings. The previous Milestone 8 run also passed 11 focused Edge workflows across desktop, tablet, and mobile. Browser calling used synthetic media on one machine. Provider-backed AI used mocks. TURN, cross-network calling, physical devices, and live AI remain unverified.
+
+## Milestone status and acceptance criteria
+
+| Milestone | Status | Acceptance criteria |
+| --- | --- | --- |
+| M9 Account security and privacy | Implemented. Local migrations verified, email delivery tested with a mock. | Single-use email verification and reset with safe sessions, authenticator enrollment and recovery codes, login history and alerts, scoped export and deletion, private reporting and privacy controls. Document the separate E2EE phase and threat model. |
+| M10 Advanced social | Partial foundation | Unique usernames and QR contacts, friend and contact management, profile cover and biography, media stories and close friends, viewer and reaction access, communities and channels with safe discovery and moderation. Test visibility, membership, invites and blocking across accounts. |
+| M11 Advanced messaging | Partial foundation | Add GIFs, user sticker packs, edit-history policy, chat folders, mentions, group permissions, scheduled media, and media compression. Demonstrate multi-device convergence and backup/restore against disposable data. |
+| M12 Advanced calling | Partial foundation | Keep one-to-one recovery, quality and PiP. Verify relay and supported devices, then use an SFU for group calling with authenticated membership, revocation, and load tests. Verify supported captions, noise suppression, blur and backgrounds with graceful capability fallback. |
+| M13 Advanced AI | Partial foundation | Add consented voice, images, document summaries, generated stickers, translation and meeting summaries. Verify Sinhala, Tamil, and English support in each claimed mode. Keep credentials backend-only and test consent, provider errors, privacy, and quotas with mocks. |
+| M14 UI and accessibility | Partial foundation | Preserve the design while adding accents, AMOLED mode, interface localization, notification sounds and low-data mode. Check navigation, focus, contrast, reduced motion, layout and performance at desktop, tablet, and phone sizes. |
+| M15 Administration | Pending | Define limited roles, moderation, aggregate analytics, health/storage/AI monitoring, announcements, maintenance, and audit logs. Verify administrators cannot browse private conversations. |
+| M16 PWA | Pending | Manifest, service worker, standard and maskable icons, standalone mode, update handling, offline shell and secure-context behavior. Verify real installation on Android, iOS, Windows and macOS before declaring platform support. |
+| M17 Offline synchronization | Partial foundation | Account-scoped IndexedDB history and queue, offline drafts, reconciliation without duplicates, explicit media caching, and logout cleanup. Test interruption, reload, recovery, conflicts and device/account switching. |
+| M18 Push | Pending | Authorized VAPID subscriptions, endpoint rotation and removal, preferences, generic previews by default, supported call and message alerts, safe deep links and documented OS/browser behavior. |
+| M19 Infrastructure | Pending | Local Docker/Compose, reverse proxy and HTTPS configuration, shared state where needed, secure object storage, backup recovery, health and telemetry, CI, and validation of secrets and environment. Exercise recovery locally before deployment. |
+| M20 Security and performance | Partial foundation | Run maintained unit, integration and end-to-end suites, dependency audit, privacy and accessibility checks, installation and offline tests, responsive/device checks, baseline performance, schema integrity and production builds. Record environment and evidence for each claimed result. |
+| M21 Deployment readiness | Pending | Prepare hosting and domain configuration, database upgrade and rollback instructions, runbooks, real-device and cross-network test procedures, and a release report. Actual deployment requires explicit approval. |
+
+## M9 delivery phases
+
+1. **Email ownership and account recovery.** Introduce purpose-bound codes with bounded retries, verified address state and password reset with durable invalidation of older sessions. Start with an injectable email transport. Verify delivery with a mock and keep live delivery separate.
+2. **Authenticator and sign-in safety.** Add standard TOTP with protected secrets, replay prevention, single-use recovery codes, IP-safe device history, and new-device notifications. Verify enrollment, sign-in, recovery, disablement and existing device revocation.
+3. **Privacy, export, deletion and reporting.** Separate user consent, moderation evidence, and historical message attribution. Reauthenticate destructive account actions and preserve other users’ conversation data. Verify caller scoping and test without live account deletion.
+4. **E2EE design gate.** Document trust assumptions and acceptance tests for audited libraries and separate cryptographic review. Do not enable a plaintext downgrade or claim encryption based on transport protection.
+
+Changes to an existing deployment need a reviewed additive SQL migration, a verified private database backup and a post-migration read-only comparison. Test migrations and destructive user flows against disposable MySQL first. Existing test fixtures and screenshots stay outside the committed scope. Milestone commits stay local.
+
+### M9 verification and operating limits
+
+- The three additive migration files passed on disposable MySQL. The local `chatty_db` was backed up outside the repository before applying them. Prisma reports no schema drift. Data checksums for every original column matched across all 14 existing tables.
+- All 49 regression tests passed after M9. The new tests cover single-use links, credential rotation, RFC 6238 TOTP vectors, recovery-code races, login activity, account isolation, reporting, and deletion that preserves shared history and group administration. Both builds, TypeScript and full frontend ESLint passed. A 390 px Edge smoke test passed for recovery and the security settings.
+- Configure the backend email sender and authenticator encryption key before relying on those flows outside the test environment. No live email was sent and no existing account was deleted during verification. Login alerts use browser identity as a heuristic and appear in active sessions. Report review belongs to M15.
+- Message and attachment content remains server-readable. The [E2EE threat model and acceptance gate](docs/e2ee-threat-model.md) defines a separate implementation and review phase.
+
+### M10 work order
+
+1. Add unique usernames, contact sharing and contact relationships. Keep anonymous and blocked discovery limited and leave established chats available.
+2. Add profile covers and media stories with protected attachment access, contact-based and close-friend visibility, reactions and viewer lists.
+3. Add community and channel membership, invitations and posting roles. Test privacy, moderation and revocation across all entry points.

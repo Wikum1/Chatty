@@ -12,6 +12,7 @@ import {
   Copy,
   Edit3,
   FileText,
+  Flag,
   Forward,
   Languages,
   ListChecks,
@@ -130,7 +131,8 @@ export function MessageBubble({
   onAddAiReply,
   draftLength,
   spamWarnings,
-  onSummarize
+  onSummarize,
+  onReport
 }: {
   message: Message;
   isMine: boolean;
@@ -147,6 +149,7 @@ export function MessageBubble({
   draftLength: number;
   spamWarnings: boolean;
   onSummarize: () => void;
+  onReport: () => void;
 }) {
   const structured = useMemo(() => parseStructuredContent(message.content), [message.content]);
   const status = isMine ? receiptStatus(message, members) : undefined;
@@ -385,6 +388,7 @@ export function MessageBubble({
             {message.pinnedAt ? <PinOff size={17} /> : <Pin size={17} />}{message.pinnedAt ? "Unpin message" : "Pin message"}
           </button>}
           <button type="button" className="btn-secondary" onClick={() => run("select")}><CheckSquare size={17} /> Select message</button>
+          {!isMine && <button type="button" className="btn-secondary" onClick={() => { setAction(null); onReport(); }}><Flag size={17} /> Report message</button>}
           {isMine && !structured && <button type="button" className="btn-secondary" onClick={() => setAction("edit")}><Edit3 size={17} /> Edit</button>}
           {isMine && <button type="button" className="btn-secondary danger-text" onClick={() => setAction("delete")}><Trash2 size={17} /> Delete for everyone</button>}
         </div>}

@@ -12,9 +12,10 @@ export type JwtPayload = {
   userId: number;
   exp: number;
   sessionHash: string;
+  version: number;
 };
 
-export function signToken(payload: { userId: number }) {
+export function signToken(payload: { userId: number; version: number }) {
   const options: SignOptions = {
     expiresIn: config.jwtExpiresIn as SignOptions["expiresIn"],
     algorithm: "HS256",
@@ -32,7 +33,8 @@ export function verifyToken(token: string) {
   const claims = jwt.verify(token, config.jwtSecret, { algorithms: ["HS256"] });
   if (typeof claims !== "object" || !Number.isInteger(claims.userId) || claims.userId < 1 ||
     claims.userId > 2147483647 || !Number.isSafeInteger(claims.exp) || !Number.isSafeInteger(claims.iat) ||
-    claims.exp! <= claims.iat! || (claims.iss !== undefined || claims.aud !== undefined) &&
+    claims.exp! <= claims.iat! || (claims.version !== undefined && (!Number.isInteger(claims.version) || claims.version < 0 || claims.version > 2147483647)) ||
+    (claims.iss !== undefined || claims.aud !== undefined) &&
       (claims.iss !== issuer || claims.aud !== audience || typeof claims.jti !== "string")) {
     throw new ApiError(401, "INVALID_SESSION", "Invalid or expired session");
   }
@@ -40,6 +42,7 @@ export function verifyToken(token: string) {
   return {
     userId: claims.userId as number,
     exp: claims.exp!,
+    version: claims.version ?? 0,
     sessionHash: createHash("sha256").update(token).digest("hex")
   };
 }
@@ -47,7 +50,7 @@ export function verifyToken(token: string) {
 export async function assertSessionActive(session: JwtPayload) {
   if (session.exp * 1000 <= Date.now()) throw new ApiError(401, "INVALID_SESSION", "Invalid or expired session");
   const active = await prisma.$queryRaw<{ id: number }[]>`
-    SELECT id FROM User WHERE id = ${session.userId}
+    SELECT id FROM User WHERE id = ${session.userId} AND deletedAt IS NULL AND sessionVersion = ${session.version}
     AND NOT EXISTS (SELECT 1 FROM RevokedSession WHERE tokenHash = ${session.sessionHash})
   `;
   if (!active.length) {
@@ -55,16 +58,20 @@ export async function assertSessionActive(session: JwtPayload) {
   }
 }
 
+export function sessionAgent(agent?: string) {
+  return agent?.replace(/[\x00-\x1f\x7f]/g, "").slice(0, 255) || "Unknown browser";
+}
+
 export async function trackSession(session: JwtPayload, agent?: string) {
   const { userId, sessionHash, exp } = session;
   if (await prisma.activeSession.findUnique({ where: { tokenHash: sessionHash }, select: { id: true } })) return;
   await prisma.$transaction(async (tx) => {
-    const users = await tx.$queryRaw<{ id: number }[]>`SELECT id FROM User WHERE id = ${userId} FOR UPDATE`;
+    const users = await tx.$queryRaw<{ id: number }[]>`SELECT id FROM User WHERE id = ${userId} AND deletedAt IS NULL AND sessionVersion = ${session.version} FOR UPDATE`;
     if (!users.length || await tx.revokedSession.findUnique({ where: { tokenHash: sessionHash } })) return;
     await tx.activeSession.upsert({
       where: { tokenHash: sessionHash },
       create: {
-        userId, tokenHash: sessionHash, userAgent: agent?.replace(/[\x00-\x1f\x7f]/g, "").slice(0, 255) || "Unknown browser",
+        userId, tokenHash: sessionHash, userAgent: sessionAgent(agent),
         expiresAt: new Date(exp * 1000)
       },
       update: {}
@@ -74,7 +81,7 @@ export async function trackSession(session: JwtPayload, agent?: string) {
 
 let nextPrune = 0;
 
-export async function revokeSession(session: JwtPayload) {
+export async function revokeSession(session: Pick<JwtPayload, "userId" | "sessionHash" | "exp">) {
   await prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM User WHERE id = ${session.userId} FOR UPDATE`;
     await tx.revokedSession.upsert({

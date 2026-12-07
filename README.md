@@ -352,6 +352,21 @@ AI is optional. In `backend/.env`, choose `CHATTY_AI_PROVIDER=gemini` or `CHATTY
 
 AI uses the existing schema. The selected provider processes shared text and audio according to its own data policy. With the backend compiled, `npm run test:ai` and `npm run test:advanced-ai` use a disposable `CHATTY_TEST_DATABASE_URL` and mocked provider responses.
 
+## Account protection
+
+Apply the three additive account updates in this order after the call history update. Back up the database first, validate against a disposable copy, and check the schema for drift afterward.
+
+1. `backend/prisma/updates/20261207_account_recovery.sql`
+2. `backend/prisma/updates/20261207_account_mfa.sql`
+3. `backend/prisma/updates/20261207_account_privacy.sql`
+
+- Configure `CHATTY_MAIL_API_KEY` and `CHATTY_MAIL_FROM` in the backend for verification and password-reset links. Set `CLIENT_URL` to the public HTTPS app origin. Use a verified sender. Password recovery is available for verified addresses and retains existing second-factor requirements. [Email delivery API](https://resend.com/docs/api-reference/emails/send-email)
+- Configure `CHATTY_MFA_ENCRYPTION_KEY` as a stable 32-byte base64url secret. Include it in a protected secrets backup with restricted access. Users save recovery codes before enabling MFA. Password resets, enabling MFA, and disabling MFA sign out existing devices.
+- Account settings show recent sign-ins and warn active sessions about an unfamiliar browser. Browser identification uses the user-agent string as a signal and does not store IP addresses. The profile visibility setting opts out of people search. Other accounts receive no email address in search and conversation payloads.
+- Account export includes authorized account data and the user’s own visible sent text. Account deletion removes credentials, profile details, group memberships, stories and personal settings. Shared messages and attachments remain available to their other participants with deleted-account attribution. Reports persist the selected target reference, reason and optional note for later moderation.
+
+Run `npm run test:accounts` from `backend` after building against a disposable MySQL schema. See [Chatty master roadmap](CHATTY_MASTER_ROADMAP.md) and [E2EE threat model](docs/e2ee-threat-model.md).
+
 ## Socket.IO Events
 
 ```txt

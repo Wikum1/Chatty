@@ -8,7 +8,7 @@ import { ListSkeleton } from "@/components/common/Feedback";
 import { useTheme } from "@/contexts/ThemeContext";
 import { apiFetch } from "@/lib/api";
 import { getChatDisplay } from "@/lib/chat";
-import type { Chat, ChatPreferences, User } from "@/lib/types";
+import type { Chat, ChatPreferences, PublicUser, User } from "@/lib/types";
 import { usePeopleSearch } from "./usePeopleSearch";
 import { ConversationContent, type ConversationTab } from "./AdvancedDialogs";
 
@@ -17,8 +17,8 @@ export type ProfileFields = { name: string; about: string; avatarUrl: string };
 function PeoplePicker({ query, excluded, selected, onSelect, disabled }: {
   query: string;
   excluded?: number[];
-  selected?: User[];
-  onSelect: (person: User) => void;
+  selected?: PublicUser[];
+  onSelect: (person: PublicUser) => void;
   disabled?: boolean;
 }) {
   const { users, error, busy } = usePeopleSearch(query);
@@ -34,7 +34,7 @@ function PeoplePicker({ query, excluded, selected, onSelect, disabled }: {
       return <button type="button" className="person-row" key={person.id} onClick={() => onSelect(person)}
         aria-pressed={selected ? !!chosen : undefined} disabled={disabled}>
         <Avatar name={person.name} image={person.avatarUrl} size="sm" />
-        <span><strong>{person.name}</strong><span className="muted">{person.email}</span></span>
+        <strong>{person.name}</strong>
         {chosen ? <Check size={17} /> : <Plus size={17} />}
       </button>;
     })}
@@ -47,11 +47,11 @@ export function GroupDialog({ onClose, onCreate }: {
 }) {
   const [title, setTitle] = useState("");
   const [query, setQuery] = useState("");
-  const [people, setPeople] = useState<User[]>([]);
+  const [people, setPeople] = useState<PublicUser[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  function toggle(person: User) {
+  function toggle(person: PublicUser) {
     setPeople((current) => current.some((item) => item.id === person.id)
       ? current.filter((item) => item.id !== person.id)
       : current.length < 250 ? [...current, person] : current);
@@ -169,14 +169,14 @@ export function ConversationDetails({ chat, user, onClose, onRefresh, onLeave, i
   const admin = chat.members.some((member) => member.userId === user.id && member.role === "ADMIN");
   const peer = chat.members.find((member) => member.userId !== user.id)?.user;
   const [query, setQuery] = useState("");
-  const [target, setTarget] = useState<User | null>(null);
+  const [target, setTarget] = useState<PublicUser | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [tab, setTab] = useState<ConversationTab>(initialTab);
   const canManage = !group || admin;
 
-  async function modify(person: User, remove: boolean) {
+  async function modify(person: PublicUser, remove: boolean) {
     if (busy) return;
     setError("");
     setNotice("");

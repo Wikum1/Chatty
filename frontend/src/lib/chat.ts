@@ -37,7 +37,7 @@ export function getChatDisplay(chat: Chat, currentUserId: number) {
   };
 }
 
-export function formatLastSeen(user?: User | null) {
+export function formatLastSeen(user?: Pick<User, "isOnline" | "lastSeen"> | null) {
   if (!user?.lastSeen) return "Offline";
   return `Last seen ${new Date(user.lastSeen).toLocaleString()}`;
 }

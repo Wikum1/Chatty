@@ -2,12 +2,15 @@ export type User = {
   id: number;
   name: string;
   email: string;
+  emailVerifiedAt?: string | null;
   avatarUrl?: string | null;
   about?: string | null;
   isOnline: boolean;
   lastSeen?: string | null;
   createdAt?: string;
 };
+
+export type PublicUser = Omit<User, "email" | "emailVerifiedAt">;
 
 export type ChatMember = {
   chatId: number;
@@ -18,7 +21,7 @@ export type ChatMember = {
   isArchived: boolean;
   isMuted: boolean;
   joinedAt?: string;
-  user: User;
+  user: PublicUser;
 };
 
 export type MessageReaction = {
@@ -78,6 +81,7 @@ export type ChatPreferences = {
 };
 
 export type AccountPreferences = {
+  discoverable: boolean;
   browserNotifications: boolean;
   notificationSounds: boolean;
   showOnline: boolean;

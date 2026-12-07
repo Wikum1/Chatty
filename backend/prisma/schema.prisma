@@ -32,11 +32,25 @@ enum ScheduleState {
   FAILED
 }
 
+enum AccountTokenPurpose {
+  VERIFY_EMAIL
+  RESET_PASSWORD
+}
+
 model User {
   id                   Int          @id @default(autoincrement())
   name                 String
   email                String       @unique
   password             String
+  emailVerifiedAt      DateTime?
+  sessionVersion       Int          @default(0)
+  mfaSecret            String?      @db.VarChar(128)
+  mfaPendingSecret     String?      @db.VarChar(128)
+  mfaPendingUntil      DateTime?
+  mfaLastStep          Int          @default(0)
+  securityAlerts       Boolean      @default(true)
+  discoverable         Boolean      @default(true)
+  deletedAt            DateTime?
   avatarUrl            String?
   about                String       @default("Hey there! I am using Chatty.")
   isOnline             Boolean      @default(false)
@@ -62,6 +76,58 @@ model User {
   stories       Story[]
   outgoingCalls CallRecord[]       @relation("OutgoingCalls")
   incomingCalls CallRecord[]       @relation("IncomingCalls")
+  accountTokens AccountToken[]
+  recoveryCodes MfaRecoveryCode[]
+  loginEvents   LoginEvent[]
+  filedReports  AbuseReport[] @relation("FiledReports")
+  receivedReports AbuseReport[] @relation("ReceivedReports")
+}
+
+model AbuseReport {
+  id           String   @id @default(uuid()) @db.Char(36)
+  reporterId   Int
+  targetUserId Int
+  messageId    Int?
+  chatId       Int
+  reason       String   @db.VarChar(20)
+  note         String   @db.VarChar(500)
+  createdAt    DateTime @default(now())
+  reporter     User     @relation("FiledReports", fields: [reporterId], references: [id], onDelete: Restrict)
+  targetUser   User     @relation("ReceivedReports", fields: [targetUserId], references: [id], onDelete: Restrict)
+
+  @@index([reporterId, createdAt])
+  @@index([targetUserId, createdAt])
+}
+
+model MfaRecoveryCode {
+  userId Int
+  hash   String @db.Char(64)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, hash])
+}
+
+model LoginEvent {
+  id         Int      @id @default(autoincrement())
+  userId     Int
+  userAgent  String   @db.VarChar(255)
+  newBrowser Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt, id])
+}
+
+model AccountToken {
+  hash      String              @id @db.Char(64)
+  userId    Int
+  purpose   AccountTokenPurpose
+  createdAt DateTime            @default(now())
+  expiresAt DateTime
+  user      User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, purpose, createdAt])
+  @@index([expiresAt])
 }
 
 model Chat {

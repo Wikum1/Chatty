@@ -169,7 +169,7 @@ export function ChatSidebar({
           {people.users.map((person) => (
             <button type="button" className="person-row" key={person.id} onClick={() => onStartDirectChat(person.id)}>
               <Avatar name={person.name} image={person.avatarUrl} online={person.isOnline} size="sm" />
-              <span><strong>{person.name}</strong><span className="muted">{person.email}</span></span>
+              <strong>{person.name}</strong>
             </button>
           ))}
         </>}

@@ -2,18 +2,18 @@
 
 import { useEffect, useState } from "react";
 import { apiFetch } from "@/lib/api";
-import type { User } from "@/lib/types";
+import type { PublicUser } from "@/lib/types";
 
 export function usePeopleSearch(value: string) {
   const query = value.trim();
-  const [result, setResult] = useState<{ query: string; users: User[]; error: string }>({ query: "", users: [], error: "" });
+  const [result, setResult] = useState<{ query: string; users: PublicUser[]; error: string }>({ query: "", users: [], error: "" });
 
   useEffect(() => {
     if (!query) return;
     const controller = new AbortController();
     const timer = setTimeout(async () => {
       try {
-        const { users } = await apiFetch<{ users: User[] }>(
+        const { users } = await apiFetch<{ users: PublicUser[] }>(
           "/users/search?q=" + encodeURIComponent(query),
           { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]) }
         );

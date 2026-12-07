@@ -2,8 +2,12 @@ import { Router } from "express";
 import { login, logout, me, register, revokeDevice, sessionList } from "../controllers/auth.controller.js";
 import { requireAuth } from "../middleware/auth.js";
 import { rateLimit } from "../utils/rate-limit.js";
+import { createRecoveryRouter } from "./recovery.routes.js";
+import { accountSecurityRouter } from "./account-security.routes.js";
 
 export const authRouter = Router();
+authRouter.use(createRecoveryRouter());
+authRouter.use("/security", accountSecurityRouter);
 
 authRouter.post("/register", rateLimit(10, 15 * 60 * 1000), register);
 authRouter.post("/login", rateLimit(40, 15 * 60 * 1000), login);

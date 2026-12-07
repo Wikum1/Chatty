@@ -2,10 +2,11 @@ import type { Request, Response } from "express";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { prisma } from "../prisma.js";
-import { revokeSession, signToken, trackSession, verifyToken } from "../utils/jwt.js";
-import { disconnectSession } from "../socket/realtime.js";
+import { revokeSession, sessionAgent, signToken, trackSession, verifyToken } from "../utils/jwt.js";
+import { disconnectSession, emitToUser } from "../socket/realtime.js";
 import { ApiError } from "../utils/api-error.js";
 import { requestBudget } from "../utils/rate-limit.js";
+import { lockAccount, verifySecondFactor } from "../services/account-mfa.js";
 
 const loginBudget = requestBudget(25, 15 * 60 * 1000);
 const dummyHash = bcrypt.hash("chatty-placeholder-login-comparison", 10);
@@ -19,7 +20,8 @@ const registerSchema = z.object({
 
 const loginSchema = z.object({
   email: emailSchema,
-  password: z.string().min(1).max(1024)
+  password: z.string().min(1).max(1024),
+  code: z.string().trim().min(1).max(30).optional()
 });
 
 const publicUserSelect = {
@@ -30,7 +32,8 @@ const publicUserSelect = {
   about: true,
   isOnline: true,
   lastSeen: true,
-  createdAt: true
+  createdAt: true,
+  emailVerifiedAt: true
 };
 
 export async function register(req: Request, res: Response) {
@@ -47,7 +50,7 @@ export async function register(req: Request, res: Response) {
     select: publicUserSelect
   });
 
-  const token = signToken({ userId: user.id });
+  const token = signToken({ userId: user.id, version: 0 });
   await trackSession(verifyToken(token), req.get("User-Agent"));
   return res.status(201).json({ user, token });
 }
@@ -60,21 +63,38 @@ export async function login(req: Request, res: Response) {
     throw new ApiError(429, "RATE_LIMITED", "Too many login attempts. Please try again later");
   }
 
-  const user = await prisma.user.findUnique({ where: { email: data.email }, select: { ...publicUserSelect, password: true } });
-  const isMatch = await bcrypt.compare(data.password, user?.password ?? await dummyHash);
-  if (!user || !isMatch) {
+  const user = await prisma.user.findUnique({ where: { email: data.email, deletedAt: null }, select: { ...publicUserSelect, password: true } });
+  const validLength = Buffer.byteLength(data.password) <= 72;
+  const isMatch = await bcrypt.compare(validLength ? data.password : "chatty-invalid-password", validLength && user ? user.password : await dummyHash);
+  if (!user || !isMatch || !validLength) {
     throw new ApiError(401, "INVALID_CREDENTIALS", "Invalid email or password");
   }
 
-  const token = signToken({ userId: user.id });
-  await trackSession(verifyToken(token), req.get("User-Agent"));
+  const userAgent = sessionAgent(req.get("User-Agent"));
+  const { token, notice } = await prisma.$transaction(async (tx) => {
+    const account = await lockAccount(tx, user.id);
+    if (account.password !== user.password || account.email !== user.email) {
+      throw new ApiError(401, "INVALID_CREDENTIALS", "Invalid email or password");
+    }
+    await verifySecondFactor(tx, user.id, account, data.code);
+    const token = signToken({ userId: user.id, version: account.sessionVersion });
+    const session = verifyToken(token);
+    await tx.activeSession.create({ data: { userId: user.id, tokenHash: session.sessionHash, userAgent, expiresAt: new Date(session.exp * 1000) } });
+    const cutoff = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
+    await tx.loginEvent.deleteMany({ where: { userId: user.id, createdAt: { lt: cutoff } } });
+    const known = await tx.loginEvent.findFirst({ where: { userId: user.id, userAgent }, select: { id: true } });
+    const newBrowser = !known && userAgent !== "Unknown browser";
+    const event = await tx.loginEvent.create({ data: { userId: user.id, userAgent, newBrowser }, select: { createdAt: true } });
+    return { token, notice: newBrowser && account.securityAlerts ? event : null };
+  });
+  if (notice) emitToUser(user.id, "account:login-alert", notice);
   const { password: _password, ...safeUser } = user;
   return res.json({ user: safeUser, token });
 }
 
 export async function me(req: Request, res: Response) {
   const user = await prisma.user.findUnique({
-    where: { id: req.user!.userId },
+    where: { id: req.user!.userId, deletedAt: null },
     select: publicUserSelect
   });
   if (!user) throw new ApiError(401, "INVALID_SESSION", "Invalid or expired session");

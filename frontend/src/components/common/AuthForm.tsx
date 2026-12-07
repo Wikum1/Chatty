@@ -6,6 +6,7 @@ import { useState, type FormEvent } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { ThemeToggle } from "@/contexts/ThemeContext";
 import { Brand } from "./Brand";
+import { ApiRequestError } from "@/lib/api";
 
 export function AuthForm({ mode }: { mode: "login" | "register" }) {
   const { login, register } = useAuth();
@@ -13,6 +14,7 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [secondFactor, setSecondFactor] = useState(false);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -24,8 +26,9 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
     setBusy(true);
     try {
       if (creating) await register(String(fields.get("name") ?? "").trim(), email, password);
-      else await login(email, password);
+      else await login(email, password, String(fields.get("code") ?? "").trim() || undefined);
     } catch (cause) {
+      if (cause instanceof ApiRequestError && cause.code === "MFA_REQUIRED") setSecondFactor(true);
       setError(cause instanceof Error ? cause.message : "Please try again.");
     } finally {
       setBusy(false);
@@ -62,6 +65,10 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
                   </button>
                 </div>
               </div>
+              {!creating && secondFactor && <label className="field-label">Authenticator or recovery code
+                <input className="form-input" name="code" autoComplete="one-time-code" autoCapitalize="none" spellCheck={false} required maxLength={30} />
+              </label>}
+              {!creating && <Link className="text-sm" href="/forgot-password">Forgot password?</Link>}
               {error && <p className="form-error" role="alert"><CircleAlert size={17} />{error}</p>}
               <button type="submit" className="btn-primary auth-submit" disabled={busy}>
                 {busy ? <LoaderCircle size={18} className="spin" aria-hidden="true" /> : null}

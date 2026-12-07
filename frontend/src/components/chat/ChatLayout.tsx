@@ -31,6 +31,11 @@ export function ChatLayout() {
   const { user, token, isLoading, logout, setUser } = useAuth();
   const { socket } = useSocket();
   const notify = useToast();
+  useEffect(() => {
+    function showAlert() { notify("Your account just signed in from an unfamiliar browser. Check Sessions if this wasn’t you."); }
+    socket?.on("account:login-alert", showAlert);
+    return () => { socket?.off("account:login-alert", showAlert); };
+  }, [socket, notify]);
   const setError = useCallback((message: string) => notify(message, "error"), [notify]);
 
   const [chats, setChats] = useState<Chat[]>([]);

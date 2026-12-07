@@ -1,7 +1,6 @@
 export const publicUserFields = {
   id: true,
   name: true,
-  email: true,
   avatarUrl: true,
   about: true,
   isOnline: true,

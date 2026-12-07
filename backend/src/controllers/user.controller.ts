@@ -17,9 +17,13 @@ export async function searchUsers(req: Request, res: Response) {
   const users = await prisma.user.findMany({
     where: {
       id: { not: req.user!.userId },
+      deletedAt: null,
+      discoverable: true,
+      blockedBy: { none: { blockerId: req.user!.userId } },
+      blockedUsers: { none: { blockedId: req.user!.userId } },
       OR: [
         { name: { contains: q } },
-        { email: { contains: q } }
+        { email: q }
       ]
     },
     select: publicUserFields,
@@ -40,9 +44,9 @@ export async function updateProfile(req: Request, res: Response) {
   const data = schema.parse(req.body);
 
   const user = await prisma.user.update({
-    where: { id: req.user!.userId },
+    where: { id: req.user!.userId, deletedAt: null },
     data,
-    select: publicUserFields
+    select: { ...publicUserFields, email: true, emailVerifiedAt: true }
   });
 
   return res.json({ user: publicProfile(user) });

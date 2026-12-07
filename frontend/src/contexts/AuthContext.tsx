@@ -10,7 +10,7 @@ type AuthContextValue = {
   token: string | null;
   isLoading: boolean;
   mediaReady: boolean;
-  login: (email: string, password: string) => Promise<void>;
+  login: (email: string, password: string, code?: string) => Promise<void>;
   register: (name: string, email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
   setUser: (user: User) => void;
@@ -104,10 +104,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, [userId, token]);
 
-  const login = useCallback(async (email: string, password: string) => {
+  const login = useCallback(async (email: string, password: string, code?: string) => {
     const data = await apiFetch<{ user: User; token: string }>("/auth/login", {
       method: "POST",
-      body: JSON.stringify({ email, password })
+      body: JSON.stringify({ email, password, code })
     });
 
     localStorage.setItem("chatty_token", data.token);

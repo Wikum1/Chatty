@@ -10,14 +10,16 @@ const preferences = {
   browserNotifications: true,
   notificationSounds: true,
   showOnline: true,
-  showLastSeen: true
+  showLastSeen: true,
+  discoverable: true
 } as const;
 
 const preferencesInput = z.object({
   browserNotifications: z.boolean().optional(),
   notificationSounds: z.boolean().optional(),
   showOnline: z.boolean().optional(),
-  showLastSeen: z.boolean().optional()
+  showLastSeen: z.boolean().optional(),
+  discoverable: z.boolean().optional()
 }).strict();
 
 export async function accountPreferences(req: Request, res: Response) {

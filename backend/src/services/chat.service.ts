@@ -1,7 +1,7 @@
 import { ChatType, MemberRole, type Prisma } from "@prisma/client";
 import { prisma } from "../prisma.js";
 import { ApiError } from "../utils/api-error.js";
-import { ensureChatMember, ensurePairCanInteract, lockUserPair, withChatLock } from "./chat-access.js";
+import { ensureChatMember, ensurePairCanInteract, lockActiveUsers, lockUserPair, withChatLock } from "./chat-access.js";
 import { isMessageGone } from "./message.service.js";
 import { publicProfile, publicUserFields } from "./profile-visibility.js";
 export { ensureChatMember } from "./chat-access.js";
@@ -95,20 +95,23 @@ export async function createGroupChat(ownerId: number, title: string, memberIds:
     throw new ApiError(400, "INVALID_INPUT", "A group needs at least 2 members");
   }
 
-  const chat = await prisma.chat.create({
-    data: {
-      type: ChatType.GROUP,
-      title,
-      imageUrl,
-      createdById: ownerId,
-      members: {
-        create: uniqueMemberIds.map((userId) => ({
-          userId,
-          role: userId === ownerId ? MemberRole.ADMIN : MemberRole.MEMBER
-        }))
-      }
-    },
-    include: chatInclude
+  const chat = await prisma.$transaction(async (tx) => {
+    await lockActiveUsers(tx, uniqueMemberIds);
+    return tx.chat.create({
+      data: {
+        type: ChatType.GROUP,
+        title,
+        imageUrl,
+        createdById: ownerId,
+        members: {
+          create: uniqueMemberIds.map((userId) => ({
+            userId,
+            role: userId === ownerId ? MemberRole.ADMIN : MemberRole.MEMBER
+          }))
+        }
+      },
+      include: chatInclude
+    });
   });
   return presentChat(chat, ownerId);
 }
@@ -119,6 +122,7 @@ export async function addMemberToGroup(chatId: number, requesterId: number, user
     const chat = await tx.chat.findUniqueOrThrow({ where: { id: chatId }, select: { type: true } });
     if (chat.type !== "GROUP") throw new ApiError(403, "GROUP_REQUIRED", "Membership changes require a group chat");
     if (requester.role !== "ADMIN") throw new ApiError(403, "GROUP_ADMIN_REQUIRED", "Only group admins can add members");
+    await lockActiveUsers(tx, [requesterId, userId]);
     return tx.chatMember.create({ data: { chatId, userId } });
   });
 }
@@ -131,17 +135,15 @@ export async function removeMemberFromGroup(chatId: number, requesterId: number,
     if (requester.role !== "ADMIN" && requesterId !== userId) {
       throw new ApiError(403, "GROUP_ADMIN_REQUIRED", "Only group admins can remove another member");
     }
-    const removed = await tx.chatMember.delete({ where: { chatId_userId: { chatId, userId } } });
-    if (removed.role !== "ADMIN") return;
-    if (await tx.chatMember.count({ where: { chatId, role: "ADMIN" } })) return;
-    const successor = await tx.chatMember.findFirst({
-      where: { chatId },
-      orderBy: [{ joinedAt: "asc" }, { userId: "asc" }]
-    });
-    if (successor?.role === "MEMBER") {
-      await tx.chatMember.update({
-        where: { chatId_userId: { chatId, userId: successor.userId } }, data: { role: "ADMIN" }
-      });
-    }
+    await removeGroupMembership(tx, chatId, userId);
   });
+}
+
+export async function removeGroupMembership(tx: Prisma.TransactionClient, chatId: number, userId: number) {
+  const removed = await tx.chatMember.delete({ where: { chatId_userId: { chatId, userId } } });
+  if (removed.role !== "ADMIN" || await tx.chatMember.count({ where: { chatId, role: "ADMIN" } })) return;
+  const successor = await tx.chatMember.findFirst({ where: { chatId }, orderBy: [{ joinedAt: "asc" }, { userId: "asc" }] });
+  if (successor?.role === "MEMBER") {
+    await tx.chatMember.update({ where: { chatId_userId: { chatId, userId: successor.userId } }, data: { role: "ADMIN" } });
+  }
 }

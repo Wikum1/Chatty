@@ -25,6 +25,7 @@ type MediaSession = {
   bearerId: string;
   expiresAt: number;
   exp: number;
+  version: number;
 };
 
 const sessions = new Map<string, MediaSession>();
@@ -75,7 +76,7 @@ mediaRouter.use("/session", (req, res, next) => {
 });
 
 mediaRouter.post("/session", requireAuth, rateLimit(30, 60000, (req) => String(req.user!.userId)), (req, res) => {
-  const { sessionHash: bearerId, exp, userId } = req.user!;
+  const { sessionHash: bearerId, exp, userId, version } = req.user!;
   const now = Date.now();
   const expiresAt = Math.min(exp * 1000, now + sessionDuration);
   if (expiresAt <= now) throw new ApiError(401, "INVALID_SESSION", "Media session expired");
@@ -84,7 +85,7 @@ mediaRouter.post("/session", requireAuth, rateLimit(30, 60000, (req) => String(r
   const previousId = sessionsByBearer.get(bearerId);
   const id = previousId && getSession(previousId) ? previousId : randomBytes(32).toString("base64url");
   if (currentId && currentId !== id) removeSession(currentId);
-  sessions.set(id, { userId, bearerId, expiresAt, exp });
+  sessions.set(id, { userId, bearerId, expiresAt, exp, version });
   sessionsByBearer.set(bearerId, id);
   return res.cookie(cookieName, id, { ...cookieOptions, maxAge: expiresAt - now }).status(204).end();
 });
@@ -103,6 +104,6 @@ mediaRouter.delete("/session", requireAuth, async (req, res) => {
 mediaRouter.get("/messages/:messageId", async (req, res, next) => {
   const session = getSession(getSessionId(req));
   if (!session) throw new ApiError(401, "INVALID_SESSION", "Media session required");
-  await assertSessionActive({ userId: session.userId, sessionHash: session.bearerId, exp: session.exp });
+  await assertSessionActive({ userId: session.userId, sessionHash: session.bearerId, exp: session.exp, version: session.version });
   await downloadAttachment(req, res, next, session.userId);
 });

@@ -10,6 +10,7 @@ import { messageRouter } from "./routes/message.routes.js";
 import { mediaRouter } from "./routes/media.routes.js";
 import { uploadRouter } from "./routes/upload.routes.js";
 import { userRouter } from "./routes/user.routes.js";
+import { reportRouter } from "./routes/report.routes.js";
 import { ApiError } from "./utils/api-error.js";
 import { rateLimit } from "./utils/rate-limit.js";
 
@@ -35,6 +36,7 @@ app.use("/api/chats", chatRouter);
 app.use("/api/calls", callRouter);
 app.use("/api/ai", createAiRouter());
 app.use("/api/messages", messageRouter);
+app.use("/api/reports", reportRouter);
 
 app.use("/api", (_req, _res, next) => next(new ApiError(404, "NOT_FOUND", "Route not found")));
 app.use(errorHandler);

@@ -8,6 +8,8 @@ import { EmptyState, ListSkeleton } from "@/components/common/Feedback";
 import { useSocket } from "@/contexts/SocketContext";
 import { useToast } from "@/contexts/ToastContext";
 import { apiFetch } from "@/lib/api";
+import { useAuth } from "@/contexts/AuthContext";
+import { AccountSecurity } from "./AccountSecurity";
 import { getChatDisplay } from "@/lib/chat";
 import type { AccountPreferences, Chat, Message, User } from "@/lib/types";
 import { excerpt } from "./AdvancedDialogs";
@@ -93,7 +95,8 @@ export function AccountSettings({ preferences, onSave, onClose }: {
   onSave: (changes: Partial<AccountPreferences>) => Promise<void>;
   onClose: () => void;
 }) {
-  const [tab, setTab] = useState<"preferences" | "blocked" | "sessions">("preferences");
+  const { user, setUser } = useAuth();
+  const [tab, setTab] = useState<"preferences" | "blocked" | "sessions" | "security">("preferences");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [data, setData] = useState<{ users?: Person[]; sessions?: Session[] }>({});
@@ -102,7 +105,7 @@ export function AccountSettings({ preferences, onSave, onClose }: {
   const notify = useToast();
 
   useEffect(() => {
-    if (tab === "preferences") return;
+    if (tab === "preferences" || tab === "security") return;
     const controller = new AbortController();
     setError("");
     const path = tab === "blocked" ? "/users/blocked" : "/auth/sessions";
@@ -134,12 +137,27 @@ export function AccountSettings({ preferences, onSave, onClose }: {
 
   return <Dialog title="Account settings" onClose={onClose}>
     <div className="feature-tabs" role="group" aria-label="Account settings sections">
-      {(["preferences", "blocked", "sessions"] as const).map((view) => <button key={view} type="button" aria-pressed={tab === view}
+      {(["preferences", "blocked", "sessions", "security"] as const).map((view) => <button key={view} type="button" aria-pressed={tab === view}
         className="btn-secondary" onClick={() => { setTab(view); setData({}); setTarget(null); setError(""); }} disabled={busy}>
-        {view === "preferences" ? "Notifications and privacy" : view === "blocked" ? "Blocked users" : "Sessions"}
+        {{ preferences: "Notifications and privacy", blocked: "Blocked users", sessions: "Sessions", security: "Security" }[view]}
       </button>)}
     </div>
+    {tab === "security" && <AccountSecurity />}
     {tab === "preferences" && (preferences ? <div className="dialog-fields">
+      <div className="feature-entry"><strong>Email verification</strong>
+        <p className="muted text-sm">{user?.emailVerifiedAt ? "Your email is verified." : "Verify your email to enable password recovery."}</p>
+        {!user?.emailVerifiedAt && <div className="dialog-actions">
+          <button type="button" className="btn-secondary" disabled={busy} onClick={() => void execute(async () => {
+            await apiFetch("/auth/email/request", { method: "POST", signal: AbortSignal.timeout(12000) });
+            notify("Check your inbox for the verification link", "success");
+          })}>Send verification email</button>
+          <button type="button" className="btn-secondary" disabled={busy} onClick={() => void execute(async () => {
+            const latest = await apiFetch<{ user: User }>("/auth/me", { signal: AbortSignal.timeout(12000) });
+            setUser(latest.user);
+            if (!latest.user.emailVerifiedAt) notify("Open the verification link in your inbox first.");
+          })}>Check status</button>
+        </div>}
+      </div>
       <div className="feature-entry"><strong>Notifications</strong>
         <label className="setting-check"><input type="checkbox" checked={preferences.browserNotifications} disabled={busy}
           onChange={(event) => toggle("browserNotifications", event.target.checked)} /> Browser notifications</label>
@@ -148,6 +166,8 @@ export function AccountSettings({ preferences, onSave, onClose }: {
         <p className="muted text-sm">Alerts work while Chatty is open.</p>
       </div>
       <div className="feature-entry"><strong>Presence privacy</strong>
+        <label className="setting-check"><input type="checkbox" checked={preferences.discoverable} disabled={busy}
+          onChange={(event) => toggle("discoverable", event.target.checked)} /> Include my profile in people search</label>
         <label className="setting-check"><input type="checkbox" checked={preferences.showOnline} disabled={busy}
           onChange={(event) => toggle("showOnline", event.target.checked)} /> Show when I’m online</label>
         <label className="setting-check"><input type="checkbox" checked={preferences.showLastSeen} disabled={busy}

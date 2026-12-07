@@ -25,9 +25,14 @@ export async function withChatLocks<T>(chatIds: number[], action: (tx: Prisma.Tr
 }
 
 export async function lockUserPair(tx: Prisma.TransactionClient, first: number, second: number) {
-  const ids = [first, second].sort((a, b) => a - b);
-  const users = await tx.$queryRaw<{ id: number }[]>`SELECT id FROM User WHERE id IN (${Prisma.join(ids)}) ORDER BY id FOR UPDATE`;
-  if (users.length !== 2) throw new ApiError(404, "USER_NOT_FOUND", "User not found");
+  await lockActiveUsers(tx, [first, second]);
+}
+
+export async function lockActiveUsers(tx: Prisma.TransactionClient, ids: number[]) {
+  const users = await tx.$queryRaw<{ id: number }[]>`
+    SELECT id FROM User WHERE id IN (${Prisma.join(ids)}) AND deletedAt IS NULL ORDER BY id FOR UPDATE
+  `;
+  if (users.length !== new Set(ids).size) throw new ApiError(404, "USER_NOT_FOUND", "User not found");
 }
 
 export async function ensurePairCanInteract(tx: Prisma.TransactionClient, userId: number, peerId: number) {
