@@ -9,6 +9,7 @@
     "lint": "eslint ."
   },
   "dependencies": {
+    "@mediapipe/tasks-vision": "0.10.21",
     "@tailwindcss/postcss": "latest",
     "clsx": "latest",
     "date-fns": "latest",

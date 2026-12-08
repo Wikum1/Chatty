@@ -301,9 +301,11 @@ the current schema.
 
 ## Voice and video calls
 
-Chatty supports one-to-one calls with an authenticated signaling lifecycle and
-private call history. See [calling architecture and deployment](docs/calling.md)
-for the additive migration, ICE server settings, and the group calling plan.
+Chatty supports one-to-one voice and video calls with private call history and
+group voice and video calls for up to four people. Join from the group header or the
+call invitation. Video effects are processed on the device. Captions and
+picture-in-picture depend on the browser. [Calling architecture and TURN setup](docs/group-calling.md)
+The original [direct-call migration](docs/calling.md) still applies to earlier database versions.
 Run `npm run test:calling` from `backend` after building against the current
 isolated test schema.
 

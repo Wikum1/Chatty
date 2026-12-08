@@ -15,6 +15,7 @@ process.env.CHATTY_STUN_URLS = "stun:stun.fixture.test:3478";
 process.env.CHATTY_TURN_URLS = "turn:turn.fixture.test:3478?transport=udp,turns:turn.fixture.test:5349?transport=tcp";
 const syntheticSecret = randomBytes(48).toString("hex");
 process.env.CHATTY_TURN_SECRET = syntheticSecret;
+process.env.CHATTY_TURN_RELAY_ONLY = "true";
 
 const { app } = await import("../dist/app.js");
 const { prisma } = await import("../dist/prisma.js");
@@ -77,6 +78,7 @@ test("authorized calling lifecycle, endpoint ownership, reconnect and history", 
   await t.test("ICE settings require authentication and return only short-lived derived credentials", async () => {
     await api("/calls/ice", { status: 401 });
     const value = await api("/calls/ice", { token: alice.token });
+    assert.equal(value.iceTransportPolicy, "relay");
     assert.equal(value.iceServers.length, 2);
     const [, relay] = value.iceServers;
     assert.equal(relay.credential, createHmac("sha1", syntheticSecret).update(relay.username).digest("base64"));

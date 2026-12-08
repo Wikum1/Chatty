@@ -14,6 +14,8 @@ const stun = urls(process.env.CHATTY_STUN_URLS ?? "stun:stun.l.google.com:19302"
   /^stuns?:[a-z0-9.:\[\]-]+$/i);
 const turn = urls(process.env.CHATTY_TURN_URLS, /^turns?:[a-z0-9.:\[\]-]+(?:\?transport=(?:udp|tcp))?$/i);
 const turnSecret = process.env.CHATTY_TURN_SECRET;
+const relayOnly = process.env.CHATTY_TURN_RELAY_ONLY === "true";
+if (relayOnly && (!turn.length || !turnSecret)) throw Error("Relay-only calling requires TURN URLs and a TURN REST secret");
 
 const historyView = {
   id: true, chatId: true, callerId: true, calleeId: true, mode: true, outcome: true,
@@ -41,7 +43,7 @@ callRouter.get("/ice", rateLimit(12, 60000, (req) => String(req.user!.userId)), 
     const username = String(Math.floor(Date.now() / 1000) + 3600) + ":" + req.user!.userId;
     iceServers.push({ urls: turn, username, credential: createHmac("sha1", turnSecret).update(username).digest("base64") });
   }
-  res.json({ iceServers });
+  res.json({ iceServers, ...(relayOnly ? { iceTransportPolicy: "relay" } : {}) });
 });
 
 callRouter.get("/history", async (req, res) => {

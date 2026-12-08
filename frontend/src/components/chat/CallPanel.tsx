@@ -8,6 +8,8 @@ import { Dialog } from "@/components/common/Dialog";
 import type { CallingView } from "@/lib/calling";
 import type { User } from "@/lib/types";
 import type { CallSession } from "./call-session";
+import { CallCaptions } from "./CallCaptions";
+import type { VideoEffect } from "@/lib/camera-effects";
 
 type Props = {
   call: CallingView;
@@ -67,6 +69,7 @@ function ActiveCall({ call, peer, session }: Props) {
   const [deviceError, setDeviceError] = useState("");
   const [seconds, setSeconds] = useState(0);
   const [audioBlocked, setAudioBlocked] = useState(false);
+  const [showCaptions, setShowCaptions] = useState(false);
   const visualCall = call.camera || call.sharing || call.peerVideo || (!call.connectedAt && call.mode === "video");
   const showVideo = mode !== "minimized" && visualCall;
   const mayChangeMedia = call.status === "connected";
@@ -176,6 +179,10 @@ function ActiveCall({ call, peer, session }: Props) {
       void remoteAudio.current?.play().then(() => setAudioBlocked(false)).catch(() => {});
     }}>Enable call audio</button>}
     {(call.error || deviceError) && <p className="form-error mx-2" role="alert">{call.error || deviceError}</p>}
+    {showCaptions && mayChangeMedia && mode !== "minimized" && <CallCaptions streams={[
+      ...(call.localStream ? [{ id: 0, name: "You", stream: call.localStream }] : []),
+      ...(call.remoteStream ? [{ id: call.peerId, name, stream: call.remoteStream }] : [])
+    ]} />}
     <div className="call-actions">
       {call.localStream && <button type="button" className="btn-secondary" aria-pressed={call.muted} onClick={() => session.mute()}
         title={call.muted ? "Unmute microphone" : "Mute microphone"} aria-label={call.muted ? "Unmute microphone" : "Mute microphone"}>
@@ -193,6 +200,8 @@ function ActiveCall({ call, peer, session }: Props) {
         </button>}
         <button type="button" className="btn-secondary" aria-expanded={settings} aria-label="Call devices" title="Call devices"
           onClick={() => setSettings((value) => !value)}><Settings2 size={17} /></button>
+        <button type="button" className="btn-secondary" aria-expanded={showCaptions}
+          onClick={() => setShowCaptions(!showCaptions)}>Captions</button>
         {canPip && <button type="button" className="btn-secondary" aria-label="Picture-in-picture" title="Picture-in-picture"
           onClick={() => void pip()}><PictureInPicture2 size={17} /></button>}
       </>}
@@ -201,6 +210,15 @@ function ActiveCall({ call, peer, session }: Props) {
       </button>
     </div>
     {settings && mode !== "minimized" && <div className="call-device-controls">
+      {call.camera && !call.sharing && <label className="field-label">Background effect
+        <select className="form-input" value={call.effect} disabled={call.busy || !mayChangeMedia}
+          onChange={(event) => void session.applyEffect(event.target.value as VideoEffect)}>
+          <option value="off">Original camera</option><option value="blur">Blur background</option><option value="background">Virtual studio background</option>
+        </select>
+      </label>}
+      {typeof navigator !== "undefined" && navigator.mediaDevices?.getSupportedConstraints().noiseSuppression &&
+        <label className="setting-check"><input type="checkbox" checked={call.noiseSuppression} disabled={call.busy || !mayChangeMedia}
+          onChange={(event) => void session.setNoiseSuppression(event.target.checked)} /> Noise suppression</label>}
       {(["audioinput", "videoinput", "audiooutput"] as const).map((kind) => {
         if (kind === "audiooutput" && !remoteAudio.current?.setSinkId) return null;
         const available = devices.filter((device) => device.kind === kind && device.deviceId && device.deviceId !== "default");

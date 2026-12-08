@@ -10,6 +10,7 @@ import { useToast } from "@/contexts/ToastContext";
 import { WorkspaceSkeleton } from "@/components/common/Feedback";
 import { CallPanel } from "./CallPanel";
 import { useCalling } from "./useCalling";
+import { GroupCallLauncher, GroupCallPanel, useGroupCalling } from "./GroupCallPanel";
 import { CallHistoryDialog, useMissedCalls } from "./CallHistoryDialog";
 import { ChatSidebar, WorkspaceNav, type ChatFilter } from "./ChatSidebar";
 import { ChatWindow } from "./ChatWindow";
@@ -68,6 +69,9 @@ export function ChatLayout() {
   const folderDirectory = useChatFolders(user?.id);
   const folder = folderDirectory.folders.find((entry) => entry.id === folderId);
   const { view: call, session: calling } = useCalling(socket, user?.id);
+  const { current: groupCall, invite: groupInvite, groupSession } = useGroupCalling(socket, user?.id);
+  const [callLauncher, setCallLauncher] = useState<number | null>(null);
+  const launchChat = chats.find((item) => item.id === callLauncher);
   const missedCalls = useMissedCalls(socket, user?.id);
   const peer = call && chats.find((chat) => chat.id === call.chatId)?.members.find((member) => member.userId === call.peerId)?.user;
 
@@ -505,7 +509,8 @@ export function ChatLayout() {
           onOpenDetails={() => openDetails("about")}
           onOpenBackups={() => setDialog("backups")}
           onOpenPins={() => openDetails("pins")}
-          callBusy={!!call}
+          callBusy={!!call || !!groupCall}
+          onStartGroupCall={() => { if (selectedChat) setCallLauncher(selectedChat.id); }}
           onStartCall={(mode) => {
             if (!selectedChat || selectedChat.type !== "DIRECT") return;
             const peer = selectedChat.members.find((member) => member.userId !== user.id);
@@ -514,6 +519,18 @@ export function ChatLayout() {
         />
       </div>
       {call && calling.current && <CallPanel key={call.id} call={call} session={calling.current} peer={peer || undefined} />}
+      {groupCall && groupSession.current && <GroupCallPanel key={groupCall.call.id} view={groupCall}
+        chat={chats.find((item) => item.id === groupCall.call.chatId)} userId={user.id} session={groupSession.current} />}
+      {groupInvite && !groupCall && !call && groupSession.current && !launchChat && <aside className="call-panel group-call-invite" aria-label="Group call invitation">
+        <strong>{chats.find((item) => item.id === groupInvite.chatId)?.title || "Group call"}</strong>
+        <p className="muted">Incoming group {groupInvite.mode} call</p>
+        <div className="feature-actions">
+          <button type="button" className="btn-primary" onClick={() => setCallLauncher(groupInvite.chatId)}>View call</button>
+          <button type="button" className="btn-secondary" onClick={() => void groupSession.current?.decline(groupInvite.id)}>Dismiss</button>
+        </div>
+      </aside>}
+      {launchChat && !groupCall && !call && groupSession.current && <GroupCallLauncher key={launchChat.id} chat={launchChat}
+        session={groupSession.current} invite={groupInvite?.chatId === launchChat.id ? groupInvite : undefined} onClose={() => setCallLauncher(null)} />}
       {dialog === "calls" && <CallHistoryDialog user={user} onClose={() => setDialog(null)} onOpen={openChat} />}
       {dialog === "assistant" && <AiAssistantDialog key={user.id} userId={user.id} onClose={() => setDialog(null)} />}
       {dialog === "contacts" && <ContactsDialog initialContact={contactLink} onChat={startDirectChat}

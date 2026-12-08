@@ -11,7 +11,7 @@
     "test:security": "node --test test/security.test.mjs",
     "test:messaging": "node --test test/messaging.test.mjs",
     "test:advanced": "node --test test/advanced-messaging.test.mjs",
-    "test:calling": "node --test test/calling.test.mjs",
+    "test:calling": "node --test test/calling.test.mjs test/group-calling.test.mjs",
     "test:ai": "node --test test/ai.test.mjs",
     "test:advanced-ai": "node --test test/advanced-ai.test.mjs",
     "test:accounts": "node --test test/account-*.test.mjs",

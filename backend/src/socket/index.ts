@@ -14,6 +14,8 @@ import { entityId } from "../utils/request-input.js";
 import { bindRealtime, chatRoom, publishChat, publishMessage, publishPresence, publishReceipts, sessionRoom, userRoom } from "./realtime.js";
 import { createCalling, type CallingTimeouts } from "./calling.js";
 import { callFinish, callIdentity, callResume, callSignal, callStart } from "./call-input.js";
+import { createGroupCalls } from "./group-calling.js";
+import { groupSignal } from "./group-call-input.js";
 
 const chatInput = z.object({ chatId: entityId });
 const messageInput = z.object({ messageId: entityId });
@@ -32,8 +34,9 @@ export function initSocket(server: HttpServer, callingTimeouts?: CallingTimeouts
       callback(allowed ? null : "Connection rejected", allowed);
     }
   });
-  const calling = createCalling(io, callingTimeouts);
-  bindRealtime(io, calling.block);
+  const calling = createCalling(io, callingTimeouts, (id) => groupCalling.busy(id));
+  const groupCalling = createGroupCalls(io, calling.busy, callingTimeouts?.reconnectMs);
+  bindRealtime(io, calling.block, groupCalling);
 
   function refreshPresence(userId: number) {
     const next = (presenceWrites.get(userId) ?? Promise.resolve()).then(async () => {
@@ -150,9 +153,17 @@ export function initSocket(server: HttpServer, callingTimeouts?: CallingTimeouts
     onEvent("call:resume", callResume, (input) => calling.resume(socket, input));
     onEvent("call:end", callFinish, (input) => calling.end(socket, input));
     onEvent("call:signal", callSignal, (input) => calling.signal(socket, input));
+    onEvent("group-call:start", callStart, (input) => groupCalling.begin(socket, input));
+    onEvent("group-call:lookup", chatInput, ({ chatId }) => groupCalling.lookup(socket, chatId));
+    onEvent("group-call:join", callIdentity, (input) => groupCalling.join(socket, input));
+    onEvent("group-call:resume", callIdentity, (input) => groupCalling.resume(socket, input));
+    onEvent("group-call:restart", callIdentity, (input) => groupCalling.resume(socket, input, true));
+    onEvent("group-call:end", callIdentity, (input) => groupCalling.finish(socket, input));
+    onEvent("group-call:signal", groupSignal, (input) => groupCalling.signal(socket, input));
 
     socket.on("disconnect", (reason) => {
       calling.disconnected(socket, reason);
+      groupCalling.disconnected(socket, reason);
       clearTimeout(expiryTimer);
       connections.delete(socket.id);
       if (connections.size) return;
@@ -165,7 +176,10 @@ export function initSocket(server: HttpServer, callingTimeouts?: CallingTimeouts
     }).catch(() => socket.disconnect(true));
   });
   return Object.assign(io, {
-    drainCalls: calling.close,
+    async drainCalls() {
+      groupCalling.close();
+      await calling.close();
+    },
     async drainPresence() {
       await Promise.all(presenceWrites.values());
     }

@@ -99,6 +99,7 @@ type Props = {
   onOpenPins: () => void;
   callBusy: boolean;
   onStartCall: (type: "voice" | "video") => void;
+  onStartGroupCall: () => void;
 };
 
 const timelineDate = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" });
@@ -203,6 +204,7 @@ export function ChatWindow({
   onOpenPins,
   callBusy,
   onStartCall,
+  onStartGroupCall,
 }: Props) {
   const [searchOpen, setSearchOpen] = useState(false);
   const [messageQuery, setMessageQuery] = useState("");
@@ -708,6 +710,8 @@ export function ChatWindow({
             <button type="button" onClick={() => onStartCall("video")} disabled={callBusy}
               className="icon-button" aria-label="Video call" title="Video call"><Video size={19} /></button>
           </>}
+          {selectedChat.type === "GROUP" && !channel && <button type="button" onClick={onStartGroupCall} disabled={callBusy}
+            className="icon-button" aria-label="Group call" title="Group call"><Phone size={18} /></button>}
           <button type="button" ref={searchTrigger} onClick={() => setSearchOpen((value) => !value)}
             className="icon-button" aria-label="Search messages" title="Search messages" aria-expanded={searchOpen}><Search size={19} /></button>
           <div className="chat-more" data-chat-popover>

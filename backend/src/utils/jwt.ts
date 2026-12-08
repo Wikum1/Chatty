@@ -47,9 +47,9 @@ export function verifyToken(token: string) {
   };
 }
 
-export async function assertSessionActive(session: JwtPayload) {
+export async function assertSessionActive(session: JwtPayload, database: Pick<typeof prisma, "$queryRaw"> = prisma) {
   if (session.exp * 1000 <= Date.now()) throw new ApiError(401, "INVALID_SESSION", "Invalid or expired session");
-  const active = await prisma.$queryRaw<{ id: number }[]>`
+  const active = await database.$queryRaw<{ id: number }[]>`
     SELECT id FROM User WHERE id = ${session.userId} AND deletedAt IS NULL AND sessionVersion = ${session.version}
     AND NOT EXISTS (SELECT 1 FROM RevokedSession WHERE tokenHash = ${session.sessionHash})
   `;

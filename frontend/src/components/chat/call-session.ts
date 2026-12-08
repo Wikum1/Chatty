@@ -1,6 +1,7 @@
 import type { Socket } from "socket.io-client";
 import { apiFetch } from "@/lib/api";
 import { callOutcomeText, type CallingView, type CallMode, type CallOutcome, type CallSnapshot } from "@/lib/calling";
+import type { ProcessedCamera, VideoEffect } from "@/lib/camera-effects";
 
 type Candidate = { generation: number; candidate: RTCIceCandidateInit };
 type Signal = { id: string } & (
@@ -12,6 +13,7 @@ type Runtime = {
   microphone?: MediaStreamTrack;
   camera?: MediaStreamTrack;
   display?: MediaStreamTrack;
+  processed?: ProcessedCamera;
   cameraId?: string;
   micId?: string;
   generation: number;
@@ -53,7 +55,7 @@ export class CallSession {
   private readonly device = crypto.randomUUID();
   private current: Runtime | undefined;
   private disposed = false;
-  private ice: { value: RTCIceServer[]; until: number } | undefined;
+  private ice: { value: RTCConfiguration; until: number } | undefined;
   private endedWhileOffline: { id: string; reason: "ended" | "cancelled" | "declined" } | undefined;
 
   constructor(private socket: Socket, private render: (call: CallingView | null) => void,
@@ -87,7 +89,8 @@ export class CallSession {
 
   private make(view: CallSnapshot): Runtime {
     return {
-      view: { ...view, localStream: null, remoteStream: null, muted: false, camera: false, sharing: false, busy: false, error: "", quality: null },
+      view: { ...view, localStream: null, remoteStream: null, muted: false, camera: false, sharing: false, busy: false, error: "",
+        quality: null, effect: "off", noiseSuppression: true },
       generation: 0, remoteGeneration: 0, announcedGeneration: 0, connectedGeneration: 0,
       localIce: [], remoteIce: [], signaling: Promise.resolve(), offerQueued: false, inviting: false, accepted: false, timers: {}
     };
@@ -101,6 +104,7 @@ export class CallSession {
     clearTimeout(call.timers.offline);
     clearInterval(call.timers.stats);
     if (call.display) call.display.onended = null;
+    call.processed?.close();
     for (const track of [call.microphone, call.camera, call.display]) track?.stop();
     if (call.pc) {
       call.pc.onicecandidate = null;
@@ -196,8 +200,8 @@ export class CallSession {
 
   private async mediaConfig() {
     if (this.ice && this.ice.until > Date.now()) return this.ice.value;
-    const result = await apiFetch<{ iceServers: RTCIceServer[] }>("/calls/ice", { signal: AbortSignal.timeout(7500) });
-    this.ice = { until: Date.now() + 45 * 60000, value: result.iceServers };
+    const result = await apiFetch<RTCConfiguration>("/calls/ice", { signal: AbortSignal.timeout(7500) });
+    this.ice = { until: Date.now() + 45 * 60000, value: result };
     return this.ice.value;
   }
 
@@ -213,9 +217,9 @@ export class CallSession {
     call.microphone = stream.getAudioTracks()[0];
     call.camera = stream.getVideoTracks()[0];
     if (!call.microphone) throw Error("No usable microphone was found.");
-    const iceServers = await this.mediaConfig();
+    const ice = await this.mediaConfig();
     if (!this.live(call)) return false;
-    const pc = new RTCPeerConnection({ iceServers });
+    const pc = new RTCPeerConnection(ice);
     call.pc = pc;
     if (call.view.outgoing) {
       pc.addTransceiver(call.microphone, { direction: "sendrecv" });
@@ -326,9 +330,9 @@ export class CallSession {
         const generation = Math.max(call.view.generation, call.generation) + 1;
         if (restart) {
           this.paint(call, { status: "reconnecting", quality: null });
-          const iceServers = await this.mediaConfig();
+          const ice = await this.mediaConfig();
           if (!this.live(call)) return;
-          pc.setConfiguration({ ...pc.getConfiguration(), iceServers });
+          pc.setConfiguration({ ...pc.getConfiguration(), ...ice });
         }
         await this.describe(call, "offer", generation, await pc.createOffer(restart ? { iceRestart: true } : {}));
       } finally {
@@ -378,9 +382,9 @@ export class CallSession {
       if (signal.kind === "answer" && (!call.view.outgoing || signal.generation !== call.generation ||
         pc.signalingState !== "have-local-offer")) return;
       if (signal.kind === "offer" && signal.generation > 1) {
-        const iceServers = await this.mediaConfig();
+        const ice = await this.mediaConfig();
         if (!this.live(call)) return;
-        pc.setConfiguration({ ...pc.getConfiguration(), iceServers });
+        pc.setConfiguration({ ...pc.getConfiguration(), ...ice });
       }
       await pc.setRemoteDescription({ type: signal.kind, sdp: signal.sdp });
       if (!this.live(call)) return;
@@ -393,7 +397,7 @@ export class CallSession {
         const transceivers = pc.getTransceivers();
         for (const transceiver of transceivers) transceiver.direction = "sendrecv";
         await this.sender(call, "audio")?.replaceTrack(call.microphone ?? null);
-        await this.sender(call, "video")?.replaceTrack(call.display ?? call.camera ?? null);
+        await this.sender(call, "video")?.replaceTrack(call.display ?? call.processed?.track ?? call.camera ?? null);
         await this.describe(call, "answer", signal.generation, await pc.createAnswer());
       } else this.connectionChanged(call);
     });
@@ -404,7 +408,7 @@ export class CallSession {
   }
 
   private preview(call: Runtime) {
-    const tracks = [call.microphone, call.display ?? call.camera].filter((track): track is MediaStreamTrack => !!track);
+    const tracks = [call.microphone, call.display ?? call.processed?.track ?? call.camera].filter((track): track is MediaStreamTrack => !!track);
     this.paint(call, { localStream: new MediaStream(tracks), camera: !!call.camera, sharing: !!call.display });
     this.updateMedia(call);
   }
@@ -510,7 +514,7 @@ export class CallSession {
     try {
       const device = deviceId ? { exact: deviceId } : undefined;
       const stream = await navigator.mediaDevices.getUserMedia(kind === "audio"
-        ? { audio: { deviceId: device, echoCancellation: true, noiseSuppression: true } }
+        ? { audio: { deviceId: device, echoCancellation: true, noiseSuppression: call.view.noiseSuppression } }
         : { video: { deviceId: device, width: { ideal: 640 }, height: { ideal: 360 } } });
       track = stream.getTracks()[0];
       if (!track || !this.live(call)) return;
@@ -520,6 +524,7 @@ export class CallSession {
       await sender.replaceTrack(track);
       if (!this.live(call)) return;
       const field = kind === "audio" ? "microphone" : "camera";
+      if (field === "camera") this.clearEffect(call);
       call[field]?.stop();
       call[field] = track;
       track = undefined;
@@ -532,6 +537,51 @@ export class CallSession {
     }
   }
 
+  private clearEffect(call: Runtime) {
+    call.processed?.close();
+    call.processed = undefined;
+    this.paint(call, { effect: "off" });
+  }
+
+  async applyEffect(effect: VideoEffect) {
+    const call = this.current;
+    if (!call?.camera || call.display || call.view.busy || call.view.effect === effect) return;
+    const camera = call.camera;
+    const sender = this.sender(call, "video");
+    if (!sender) return;
+    this.paint(call, { busy: true, error: "" });
+    let processed: ProcessedCamera | undefined;
+    try {
+      if (effect !== "off") {
+        const { processCamera } = await import("@/lib/camera-effects");
+        processed = await processCamera(camera, effect, () => {
+          if (this.live(call) && processed && call.processed === processed) void this.applyEffect("off");
+        });
+      }
+      if (!this.live(call)) return;
+      await sender.replaceTrack(processed?.track ?? camera);
+      if (!this.live(call)) return;
+      call.processed?.close();
+      call.processed = processed;
+      this.paint(call, { effect });
+      this.preview(call);
+    } catch (cause) {
+      this.paint(call, { error: cause instanceof Error ? cause.message : "The camera effect could not start." });
+    } finally {
+      if (call.processed !== processed) processed?.close();
+      this.paint(call, { busy: false });
+    }
+  }
+
+  async setNoiseSuppression(enabled: boolean) {
+    const call = this.current;
+    if (!call?.microphone || call.view.busy) return;
+    try {
+      await call.microphone.applyConstraints({ echoCancellation: true, noiseSuppression: enabled });
+      this.paint(call, { noiseSuppression: enabled });
+    } catch { this.paint(call, { error: "This microphone does not support changing noise suppression." }); }
+  }
+
   async toggleCamera() {
     const call = this.current;
     if (!call || call.view.busy || call.display || !this.sender(call, "video")) return;
@@ -542,6 +592,7 @@ export class CallSession {
     this.paint(call, { busy: true, error: "" });
     try {
       await this.sender(call, "video")?.replaceTrack(null);
+      this.clearEffect(call);
       call.camera?.stop();
       call.camera = undefined;
       this.preview(call);
@@ -559,8 +610,9 @@ export class CallSession {
     display.onended = null;
     display.stop();
     try {
-      await this.sender(call, "video")?.replaceTrack(call.camera ?? null);
+      await this.sender(call, "video")?.replaceTrack(call.processed?.track ?? call.camera ?? null);
     } catch {
+      this.clearEffect(call);
       call.camera?.stop();
       call.camera = undefined;
       this.paint(call, { error: "Screen sharing stopped. Turn the camera on again to restore video." });

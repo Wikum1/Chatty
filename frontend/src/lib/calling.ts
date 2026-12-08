@@ -1,3 +1,5 @@
+import type { VideoEffect } from "./camera-effects";
+
 export type CallMode = "voice" | "video";
 export type CallStatus = "outgoing" | "incoming" | "ringing" | "connecting" | "connected" | "reconnecting";
 export type CallOutcome = "missed" | "declined" | "cancelled" | "ended" | "failed" | "blocked" | "busy";
@@ -27,6 +29,8 @@ export type CallingView = CallSnapshot & {
   busy: boolean;
   error: string;
   quality: CallQuality | null;
+  effect: VideoEffect;
+  noiseSuppression: boolean;
 };
 
 export type CallHistoryEntry = {

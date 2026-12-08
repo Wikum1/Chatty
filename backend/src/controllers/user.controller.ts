@@ -4,7 +4,7 @@ import { prisma } from "../prisma.js";
 import { lockActiveUsers, lockUserPair } from "../services/chat-access.js";
 import { ApiError } from "../utils/api-error.js";
 import { pathId, webUrl } from "../utils/request-input.js";
-import { emitToUser, publishChat, stopBlockedCall } from "../socket/realtime.js";
+import { emitToUser, publishChat, stopBlockedCall, stopBlockedGroupCall } from "../socket/realtime.js";
 import { publicProfile, publicUserFields } from "../services/profile-visibility.js";
 import { contactPair } from "../services/contacts.js";
 
@@ -103,6 +103,7 @@ export async function blockUser(req: Request, res: Response) {
   emitToUser(blockedId, "contacts:changed", {});
   emitToUser(blockerId, "communities:changed", {});
   emitToUser(blockedId, "communities:changed", {});
+  stopBlockedGroupCall(blockerId, blockedId);
   await Promise.all(chats.map(({ id: chatId }) => {
     stopBlockedCall(chatId, blockerId);
     return publishChat(chatId, [

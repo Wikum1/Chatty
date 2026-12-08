@@ -35,7 +35,7 @@ const retryableHistoryErrors = new Set(["P1001", "P1002", "P1017", "P2024", "P20
 
 export function createCalling(io: Server, {
   ringMs = 35000, connectMs = 30000, reconnectMs = 25000
-}: CallingTimeouts = {}) {
+}: CallingTimeouts = {}, groupBusy: (userId: number) => boolean = () => false) {
   const active = new Map<string, Active>();
   const byUser = new Map<number, Active>();
   const writes = new Set<Promise<void>>();
@@ -157,7 +157,7 @@ export function createCalling(io: Server, {
         throw new ApiError(409, "CALL_ID_USED", "Start a new call to try again");
       }
       if (!socket.connected || shuttingDown) throw notFound();
-      if (active.has(input.id) || byUser.has(callerId) || byUser.has(calleeId)) {
+      if (active.has(input.id) || byUser.has(callerId) || byUser.has(calleeId) || groupBusy(callerId) || groupBusy(calleeId)) {
         throw new ApiError(409, "CALL_BUSY", "A participant is already on a call");
       }
       const call: Active = {
@@ -300,7 +300,7 @@ export function createCalling(io: Server, {
   }
 
   return {
-    start, accept, end, signal, resume, disconnected, close,
+    start, accept, end, signal, resume, disconnected, close, busy: (userId: number) => byUser.has(userId),
     block(chatId: number, actorId: number) {
       const call = byUser.get(actorId);
       if (call?.chatId === chatId) finish(call, "blocked");

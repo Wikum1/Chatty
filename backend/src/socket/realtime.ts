@@ -6,10 +6,16 @@ import { prisma } from "../prisma.js";
 
 let io: Server | undefined;
 let terminateBlockedCall: ((chatId: number, actorId: number) => void) | undefined;
+let groupCalling: { blocked: (actorId: number, targetId: number) => void; membershipLost: (chatId: number, userId: number) => void } | undefined;
 
-export function bindRealtime(server: Server, onBlock?: (chatId: number, actorId: number) => void) {
+export function bindRealtime(server: Server, onBlock?: (chatId: number, actorId: number) => void, groupCalls?: typeof groupCalling) {
   io = server;
   terminateBlockedCall = onBlock;
+  groupCalling = groupCalls;
+}
+
+export function stopBlockedGroupCall(actorId: number, targetId: number) {
+  groupCalling?.blocked(actorId, targetId);
 }
 
 export function stopBlockedCall(chatId: number, actorId: number) {
@@ -45,6 +51,7 @@ export async function publishChat(chatId: number, events: ChatEvent[] | ((tx: Pr
       const currentIds = new Set(members.map((member) => member.userId));
 
       if (options.removedUserId !== undefined && !currentIds.has(options.removedUserId)) {
+        groupCalling?.membershipLost(chatId, options.removedUserId);
         const removed = userRoom(options.removedUserId);
         server.in(removed).socketsLeave(chatRoom(chatId));
         server.to(removed).emit("chat_removed", { chatId });
