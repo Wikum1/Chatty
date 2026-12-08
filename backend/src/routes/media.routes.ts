@@ -124,6 +124,14 @@ mediaRouter.get("/stories/:id", async (req, res, next) => {
   await serveStoredAttachment(req, res, next, story.attachment);
 });
 
+mediaRouter.get("/stickers/:id", async (req, res, next) => {
+  const userId = await verifiedMediaUser(req);
+  const sticker = await prisma.stickerAsset.findFirst({ where: { id: pathId.parse(req.params.id), pack: { userId } },
+    select: { attachment: { select: storedAttachmentFields } } });
+  if (!sticker) throw new ApiError(404, "ATTACHMENT_NOT_FOUND", "Attachment not found");
+  await serveStoredAttachment(req, res, next, sticker.attachment);
+});
+
 mediaRouter.get("/covers/:id", async (req, res, next) => {
   const viewerId = await verifiedMediaUser(req);
   const profile = await prisma.user.findFirst({ where: { id: pathId.parse(req.params.id), deletedAt: null,

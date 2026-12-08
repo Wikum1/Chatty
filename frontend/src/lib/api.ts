@@ -55,6 +55,16 @@ export type UploadedFile = {
   kind: UploadKind;
 };
 
+export function uploadedMessageInfo(file: UploadedFile, caption?: string) {
+  const type: "IMAGE" | "AUDIO" | "FILE" = file.mimeType.startsWith("image/") ? "IMAGE" : file.mimeType.startsWith("audio/") ? "AUDIO" : "FILE";
+  const label = caption?.trim() || file.fileName;
+  const content = type === "FILE" ? JSON.stringify({
+    kind: file.mimeType.startsWith("video/") ? "video" : "document",
+    title: label.slice(0, 300), fileName: file.fileName, mimeType: file.mimeType, size: file.size
+  }) : label;
+  return { content, type, attachmentId: file.id };
+}
+
 function fileToDataUrl(file: File | Blob) {
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();

@@ -3,7 +3,6 @@ import type { Chat, Message, User } from "./types";
 export function messagePreview(message?: Message | null) {
   if (!message) return "";
   if (message.deletedForEveryone) return "Message deleted";
-  if (message.type === "IMAGE") return "Photo";
   if (message.type === "AUDIO") return message.attachment?.fileName.includes("voice-") ? "Voice message" : "Audio";
   if (message.type === "FILE") return message.attachment?.fileName || message.content || "Attachment";
   if (message.content.startsWith("{")) {
@@ -13,8 +12,10 @@ export function messagePreview(message?: Message | null) {
       if (data?.kind === "event") return "Event · " + data.title;
       if (data?.kind === "contact") return "Contact · " + data.name;
       if (data?.kind === "sticker") return "Sticker · " + data.sticker;
+      if (data?.kind === "image-sticker") return "Sticker · " + data.label;
     } catch {}
   }
+  if (message.type === "IMAGE") return message.attachment?.mimeType === "image/gif" ? "GIF" : "Photo";
   return message.content;
 }
 

@@ -7,6 +7,8 @@ import { emitToUser } from "../socket/realtime.js";
 
 const scheduleInput = z.object({
   content: messageContent,
+  type: z.enum(["TEXT", "IMAGE", "AUDIO", "FILE"]).optional(),
+  attachmentId: z.uuid().nullable().optional(),
   sendAt: z.iso.datetime().transform((value) => new Date(value))
 });
 const idInput = z.uuid().transform((value) => value.toLowerCase());
@@ -19,8 +21,8 @@ export async function listScheduledHttp(req: Request, res: Response) {
 }
 
 export async function scheduleHttp(req: Request, res: Response) {
-  const { id, content, sendAt } = scheduleInput.extend({ id: idInput }).parse(req.body);
-  const item = await scheduleMessage(chatId(req), req.user!.userId, id, content, sendAt);
+  const { id, ...change } = scheduleInput.extend({ id: idInput }).parse(req.body);
+  const item = await scheduleMessage(chatId(req), req.user!.userId, id, change);
   emitToUser(item.senderId, "scheduled_changed", { chatId: item.chatId });
   return res.status(201).json({ item });
 }

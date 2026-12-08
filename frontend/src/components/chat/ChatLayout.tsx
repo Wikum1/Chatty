@@ -16,6 +16,8 @@ import { ChatWindow } from "./ChatWindow";
 import { AiAssistantDialog } from "./AiDialogs";
 import { ContactsDialog } from "./ContactsDialog";
 import { CommunitiesDialog } from "./CommunitiesDialog";
+import { ChatFoldersDialog, useChatFolders } from "./ChatFoldersDialog";
+import { ChatBackupsDialog } from "./ChatBackupsDialog";
 import { contactQuery, readContactLink } from "@/lib/contact-link";
 import { ConversationDetails, GroupDialog, ProfileDialog, type ProfileFields } from "./WorkspaceDialogs";
 import { useChatDraft } from "./useChatDraft";
@@ -48,7 +50,9 @@ export function ChatLayout() {
   const [search, setSearch] = useState("");
   const [typingText, setTypingText] = useState("");
   const [chatFilter, setChatFilter] = useState<ChatFilter>("chats");
-  const [dialog, setDialog] = useState<"profile" | "account" | "group" | "details" | "stars" | "notifications" | "stories" | "calls" | "assistant" | "contacts" | "communities" | null>(null);
+  const [dialog, setDialog] = useState<"profile" | "account" | "group" | "details" | "stars" | "notifications" | "stories" | "calls" |
+    "assistant" | "contacts" | "communities" | "folders" | "backups" | null>(null);
+  const [folderId, setFolderId] = useState<number | null>(null);
   const [contactLink, setContactLink] = useState<ReturnType<typeof readContactLink>>(null);
   const [initialTab, setInitialTab] = useState<ConversationTab>("about");
   const [chatPreferences, setChatPreferences] = useState<{ id: number; value: ChatPreferences } | null>(null);
@@ -61,6 +65,8 @@ export function ChatLayout() {
   const selectedChatId = selectedChat?.id;
   const preferences = chatPreferences?.id === selectedChatId ? chatPreferences?.value ?? null : null;
   const notifications = useNotifications(user?.id, socket, chats, selectedChatId);
+  const folderDirectory = useChatFolders(user?.id);
+  const folder = folderDirectory.folders.find((entry) => entry.id === folderId);
   const { view: call, session: calling } = useCalling(socket, user?.id);
   const missedCalls = useMissedCalls(socket, user?.id);
   const peer = call && chats.find((chat) => chat.id === call.chatId)?.members.find((member) => member.userId === call.peerId)?.user;
@@ -246,6 +252,7 @@ export function ChatLayout() {
       setSearch("");
       selectChat(data.chat);
       setChatFilter("chats");
+      setFolderId(null);
       scheduleLoadChats();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not start chat");
@@ -261,6 +268,7 @@ export function ChatLayout() {
     setChats((current) => [data.chat, ...current.filter((chat) => chat.id !== data.chat.id)]);
     selectChat(data.chat);
     setChatFilter("groups");
+    setFolderId(null);
     scheduleLoadChats();
     notify("Group created", "success");
   }
@@ -298,9 +306,16 @@ export function ChatLayout() {
     }
   }
 
-  async function uploadAndSendFile(file: File, kind: UploadKind) {
-    if (!selectedChat) return false;
-    return outbox.enqueue({ chatId: selectedChat.id, content: kind === "voice" ? "Voice message" : file.name, file, kind });
+  async function uploadAndSendFile(file: File, kind: UploadKind, optimize = false) {
+    const chatId = selectedChat?.id;
+    if (!chatId) return false;
+    const media = optimize ? await import("@/lib/media-compression").then(({ optimizeChatMedia }) => optimizeChatMedia(file)).catch(() => file) : file;
+    return outbox.enqueue({ chatId, content: kind === "voice" ? "Voice message" : media.name, file: media, kind });
+  }
+
+  function sendStickerAsset(sticker: { label: string; attachmentId: string }) {
+    return selectedChat ? outbox.enqueue({ chatId: selectedChat.id, content: JSON.stringify({ kind: "image-sticker", label: sticker.label }),
+      type: "IMAGE", attachmentId: sticker.attachmentId }) : Promise.resolve(false);
   }
 
   function sendStructuredMessage(content: Record<string, unknown>) {
@@ -388,6 +403,7 @@ export function ChatLayout() {
     if (!user) return [];
     return [...chats]
       .filter((chat) => {
+        if (folder) return folder.chatIds.includes(chat.id);
         const myMember = chat.members.find((member) => member.userId === user.id);
         if (chatFilter === "archive") return !!myMember?.isArchived;
         if (chatFilter === "groups") return chat.type === "GROUP" && !myMember?.isArchived;
@@ -399,7 +415,7 @@ export function ChatLayout() {
         if (bPinned !== aPinned) return bPinned - aPinned;
         return getChatSortTime(b) - getChatSortTime(a);
       });
-  }, [chats, user, chatFilter]);
+  }, [chats, user, chatFilter, folder]);
 
   if (isLoading || !user) return <WorkspaceSkeleton />;
 
@@ -412,6 +428,7 @@ export function ChatLayout() {
     }
     const member = chat.members.find((item) => item.userId === user.id);
     setChatFilter(member?.isArchived ? "archive" : chat.type === "GROUP" ? "groups" : "chats");
+    setFolderId(null);
     setSearch("");
     setDialog(null);
     selectChat(chat);
@@ -425,7 +442,8 @@ export function ChatLayout() {
   return (
     <main className="workspace">
       <div className="workspace-frame" data-conversation-open={!!selectedChat}>
-        <WorkspaceNav currentUser={user} filter={chatFilter} onFilterChange={setChatFilter} onSettings={() => setDialog("profile")}
+        <WorkspaceNav currentUser={user} filter={chatFilter} folderOpen={!!folder}
+          onFilterChange={(value) => { setChatFilter(value); setFolderId(null); }} onSettings={() => setDialog("profile")}
           onStarred={() => setDialog("stars")} onNotifications={() => setDialog("notifications")}
           onStories={() => setDialog("stories")} unread={notifications.unread}
           onCalls={() => setDialog("calls")} missedCalls={missedCalls} onAssistant={() => setDialog("assistant")} onContacts={() => setDialog("contacts")} />
@@ -435,6 +453,9 @@ export function ChatLayout() {
             selectedChatId={selectedChat?.id}
             search={search}
             chatFilter={chatFilter}
+            folderName={folder?.name}
+            onFolders={() => setDialog("folders")}
+            onClearFolder={() => setFolderId(null)}
             loading={listStatus === "loading"}
             error={listStatus === "error" ? listError : ""}
             onRetry={reloadChatList}
@@ -452,6 +473,7 @@ export function ChatLayout() {
           selectedChat={selectedChat}
           chats={chats}
           preferences={preferences}
+          saveEditHistory={!!notifications.preferences?.saveEditHistory}
           onApplyMessages={(entries) => { applyMessages(entries); scheduleLoadChats(); }}
           messages={messages}
           text={draft.text}
@@ -460,6 +482,7 @@ export function ChatLayout() {
           onSend={sendMessage}
           onUploadAndSendFile={uploadAndSendFile}
           onSendStructuredMessage={sendStructuredMessage}
+          onSendStickerAsset={sendStickerAsset}
           onEditMessage={editMessage}
           onDeleteMessage={deleteMessage}
           onReactToMessage={reactToMessage}
@@ -480,6 +503,7 @@ export function ChatLayout() {
           onBlockUser={blockSelectedUser}
           onBackToChats={closeChat}
           onOpenDetails={() => openDetails("about")}
+          onOpenBackups={() => setDialog("backups")}
           onOpenPins={() => openDetails("pins")}
           callBusy={!!call}
           onStartCall={(mode) => {
@@ -497,8 +521,12 @@ export function ChatLayout() {
       {dialog === "communities" && <CommunitiesDialog userId={user.id} onClose={() => setDialog(null)} onOpen={async (id) => {
         openChat(id, await loadChats());
       }} />}
+      {dialog === "folders" && <ChatFoldersDialog directory={folderDirectory} chats={chats} userId={user.id}
+        onClose={() => setDialog(null)} onSelect={(id) => { setFolderId(id); setSearch(""); setDialog(null); }} />}
+      {dialog === "backups" && <ChatBackupsDialog key={user.id} chats={chats} currentChatId={selectedChatId} user={user}
+        onClose={() => setDialog(null)} />}
       {dialog === "profile" && <ProfileDialog user={user} onSave={updateProfile} onLogout={logout}
-        onClose={() => setDialog(null)} onAccountSettings={() => setDialog("account")} />}
+        onClose={() => setDialog(null)} onAccountSettings={() => setDialog("account")} onBackups={() => setDialog("backups")} />}
       {dialog === "account" && <AccountSettings preferences={notifications.preferences} onSave={notifications.save} onClose={() => setDialog(null)} />}
       {dialog === "stars" && <StarredDialog chats={chats} user={user} onOpenChat={openChat} onClose={() => setDialog(null)} />}
       {dialog === "notifications" && <NotificationCenter chats={chats} user={user} onOpen={openChat} onClose={() => setDialog(null)} />}

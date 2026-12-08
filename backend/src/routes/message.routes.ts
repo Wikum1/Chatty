@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { deleteEveryoneHttp, editMessageHttp, listMessages, markDeliveredHttp, markSeenHttp,
+import { deleteEveryoneHttp, editMessageHttp, listMessages, listRevisionsHttp, markDeliveredHttp, markSeenHttp,
   reactToMessage, searchMessages, sendMessageHttp, syncMessages } from "../controllers/message.controller.js";
 import { requireAuth } from "../middleware/auth.js";
 import { rateLimit } from "../utils/rate-limit.js";
@@ -11,6 +11,7 @@ messageRouter.use(requireAuth, rateLimit(180, 60000, (req) => String(req.user!.u
 messageRouter.get("/starred", listStarsHttp);
 messageRouter.get("/:chatId/search", searchMessages);
 messageRouter.get("/:chatId/sync", syncMessages);
+messageRouter.get("/:messageId/revisions", listRevisionsHttp);
 messageRouter.get("/:chatId", listMessages);
 messageRouter.post("/", sendMessageHttp);
 messageRouter.post("/:chatId/seen", markSeenHttp);

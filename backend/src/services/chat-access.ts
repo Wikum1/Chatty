@@ -63,10 +63,14 @@ export async function authorizeChatAction(tx: Prisma.TransactionClient, chatId: 
   return undefined;
 }
 
-export async function ensureChannelPublisher(tx: Prisma.TransactionClient, chatId: number, userId: number, communityId?: number | null) {
-  const community = communityId === undefined
-    ? (await tx.chat.findUniqueOrThrow({ where: { id: chatId }, select: { communityId: true } })).communityId : communityId;
-  if (!community) return;
-  const author = await ensureChatMember(chatId, userId, tx);
-  if (author.role !== "ADMIN") throw new ApiError(403, "CHANNEL_READ_ONLY", "Only channel admins can publish messages.");
+export async function ensurePublisher(tx: Prisma.TransactionClient, chatId: number, userId: number,
+  group?: { communityId: number | null; membersCanSend: boolean; type: "DIRECT" | "GROUP" }) {
+  const { communityId, membersCanSend, type } = group ?? await tx.chat.findUniqueOrThrow({
+    where: { id: chatId }, select: { communityId: true, membersCanSend: true, type: true }
+  });
+  if (!communityId && (type !== "GROUP" || membersCanSend)) return;
+  if ((await ensureChatMember(chatId, userId, tx)).role === "ADMIN") return;
+  throw communityId
+    ? new ApiError(403, "CHANNEL_READ_ONLY", "Only channel admins can publish messages.")
+    : new ApiError(403, "GROUP_READ_ONLY", "Only group admins can publish messages.");
 }

@@ -98,7 +98,7 @@ export function NotificationCenter({ onClose, chats, user, onOpen }: {
           <Avatar name={sender.name} image={sender.avatarUrl} size="sm" />
           <span className="feature-summary">
             <strong>{chat ? getChatDisplay(chat, user.id).title : sender.name}</strong>
-            <span>{excerpt(message)}</span>
+            <span>{message.mentions?.some(({ userId }) => userId === user.id) && <strong>You were mentioned. </strong>}{excerpt(message)}</span>
             <time className="muted" dateTime={message.createdAt}>{new Date(message.createdAt).toLocaleString()}</time>
           </span>
           {!entry.readAt && <span className="notification-dot" aria-label="Unread" />}
@@ -192,6 +192,11 @@ export function AccountSettings({ preferences, onSave, onClose }: {
           onChange={(event) => toggle("showOnline", event.target.checked)} /> Show when I’m online</label>
         <label className="setting-check"><input type="checkbox" checked={preferences.showLastSeen} disabled={busy}
           onChange={(event) => toggle("showLastSeen", event.target.checked)} /> Share my last seen time</label>
+      </div>
+      <div className="feature-entry"><strong>Message history</strong>
+        <label className="setting-check"><input type="checkbox" checked={preferences.saveEditHistory} disabled={busy}
+          onChange={(event) => toggle("saveEditHistory", event.target.checked)} /> Save my message edit history</label>
+        <p className="muted text-sm">Only you can see your previous versions. Chatty keeps up to 20 per message for 30 days and clears them when you turn this off.</p>
       </div>
     </div> : <p className="sidebar-note">Waiting for account preferences.</p>)}
     {tab === "blocked" && <>

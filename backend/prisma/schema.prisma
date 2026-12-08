@@ -57,6 +57,7 @@ model User {
   mfaLastStep          Int          @default(0)
   securityAlerts       Boolean      @default(true)
   discoverable         Boolean      @default(true)
+  saveEditHistory      Boolean      @default(false)
   deletedAt            DateTime?
   avatarUrl            String?
   coverAttachmentId    String?      @unique
@@ -95,6 +96,10 @@ model User {
   communityInvitations CommunityMember[] @relation("CommunityInviter")
   contactsAsLower ContactLink[] @relation("ContactLower")
   contactsAsHigher ContactLink[] @relation("ContactHigher")
+  folders ChatFolder[]
+  messageRevisions MessageRevision[]
+  mentions MessageMention[]
+  stickerPacks StickerPack[]
 }
 
 model ContactLink {
@@ -167,6 +172,9 @@ model Chat {
   imageUrl          String?
   communityId       Int?
   privateChannel    Boolean   @default(false)
+  membersCanSend    Boolean   @default(true)
+  membersCanInvite  Boolean   @default(false)
+  membersCanPin     Boolean   @default(false)
   createdById       Int?
   latestMessageId   Int?
   syncVersion       Int      @default(0)
@@ -229,9 +237,33 @@ model ChatMember {
 
   chat Chat @relation(fields: [chatId], references: [id], onDelete: Cascade)
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  folderEntries ChatFolderEntry[]
 
   @@id([chatId, userId])
   @@index([userId])
+}
+
+model ChatFolder {
+  id     Int @id @default(autoincrement())
+  userId Int
+  name   String @db.VarChar(36)
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  entries ChatFolderEntry[]
+
+  @@unique([id, userId])
+  @@unique([userId, name])
+}
+
+model ChatFolderEntry {
+  folderId Int
+  userId   Int
+  chatId   Int
+  folder ChatFolder @relation(fields: [folderId, userId], references: [id, userId], onDelete: Cascade)
+  member ChatMember @relation(fields: [chatId, userId], references: [chatId, userId], onDelete: Cascade)
+
+  @@id([folderId, chatId])
+  @@index([folderId, userId])
+  @@index([chatId, userId])
 }
 
 model Message {
@@ -264,6 +296,8 @@ model Message {
   reactions      Reaction[]
   latestForChats Chat[]           @relation("LatestMessage")
   starred        MessageStar[]
+  revisions      MessageRevision[]
+  mentions       MessageMention[]
 
   @@unique([chatId, senderId, clientMessageId])
   @@index([chatId, createdAt])
@@ -274,6 +308,31 @@ model Message {
   @@index([sharedAttachmentId])
   @@index([chatId, pinnedAt, id])
   @@index([expiresAt, deletedForEveryone, id])
+}
+
+model MessageRevision {
+  id        Int @id @default(autoincrement())
+  messageId Int
+  senderId  Int
+  content   String @db.Text
+  replacedAt DateTime @default(now())
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  sender User @relation(fields: [senderId], references: [id], onDelete: Cascade)
+
+  @@index([messageId, id])
+  @@index([senderId])
+  @@index([replacedAt])
+}
+
+model MessageMention {
+  messageId Int
+  userId    Int
+  username  String @db.VarChar(24)
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([messageId, username])
+  @@index([userId])
 }
 
 model MessageReceipt {
@@ -307,12 +366,16 @@ model ScheduledMessage {
   chatId    Int
   senderId  Int
   content   String        @db.Text
+  type      MessageType   @default(TEXT)
+  attachmentId String?   @unique
+  requestHash String?     @db.Char(64)
   sendAt    DateTime
   state     ScheduleState @default(PENDING)
   version   Int           @default(0)
   createdAt DateTime      @default(now())
   chat      Chat          @relation(fields: [chatId], references: [id], onDelete: Cascade)
   sender    User          @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  attachment Attachment? @relation(fields: [attachmentId], references: [id], onDelete: SetNull)
 
   @@index([state, sendAt, id])
   @@index([chatId, senderId, state, sendAt])
@@ -393,9 +456,32 @@ model Attachment {
   sharedBy Message[] @relation("SharedAttachment")
   story Story?
   coverFor User? @relation("ProfileCover")
+  scheduled ScheduledMessage?
+  sticker StickerAsset?
 
   @@index([uploaderId])
   @@index([expiresAt])
+}
+
+model StickerPack {
+  id     Int @id @default(autoincrement())
+  userId Int
+  name   String @db.VarChar(36)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  stickers StickerAsset[]
+
+  @@unique([userId, name])
+}
+
+model StickerAsset {
+  id Int @id @default(autoincrement())
+  packId Int
+  attachmentId String @unique
+  label String @db.VarChar(80)
+  pack StickerPack @relation(fields: [packId], references: [id], onDelete: Cascade)
+  attachment Attachment @relation(fields: [attachmentId], references: [id], onDelete: Restrict)
+
+  @@index([packId, id])
 }
 
 model RevokedSession {

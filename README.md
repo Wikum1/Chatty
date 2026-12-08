@@ -377,6 +377,17 @@ Apply `backend/prisma/updates/20261207_social_contacts.sql` after the account up
 
 Run `npm run test:social` from `backend` after building against a disposable MySQL schema.
 
+## Advanced messaging
+
+Apply `backend/prisma/updates/20261207_private_messaging.sql` after the social updates. Back up the database, verify the migration on disposable MySQL, and regenerate the Prisma client.
+
+- Use Folders to organize your chats across devices. Group admins can grant members permission to post, add members, or pin messages. Choose a group member from the composer or type their username to mention them.
+- Edit history is off by default. When enabled it is visible only to the author and keeps up to 20 prior versions per message for up to 30 days. Disabling it or deleting the message clears the saved versions.
+- Attach GIFs from your device, create custom sticker packs, and attach files to scheduled messages. Scheduled files remain private until delivery. The optional optimization selector can reduce large JPEG or PNG photos and short videos locally. Video optimization sends the original when browser capture or recording is unavailable or the result is larger. [MDN media capture compatibility](https://developer.mozilla.org/en-US/docs/Web/API/HTMLMediaElement/captureStream)
+- Chat backups contain a selected conversation and date range. Files are optional. Chatty skips deleted and disappearing messages. The browser encrypts backups using AES-GCM and derives the key with PBKDF2-SHA-256 at 600,000 iterations. Restore on the same Chatty account and origin to a read-only archive. Store the passphrase securely so you can unlock the backup later. [Web Cryptography API](https://www.w3.org/TR/2017/REC-WebCryptoAPI-20170126/) [OWASP key derivation guidance](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)
+
+From `backend`, compile and run `npm run test:private-messaging` against disposable MySQL.
+
 ## Socket.IO Events
 
 ```txt

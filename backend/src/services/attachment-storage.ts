@@ -13,6 +13,10 @@ const uploadRoot = path.resolve(process.env.CHATTY_UPLOAD_DIR || "uploads");
 export const maxAttachmentBytes = 50 * 1024 * 1024;
 export const storedAttachmentFields = { id: true, storedPath: true, fileName: true, mimeType: true, size: true } as const;
 
+export function availableUpload(id: string, uploaderId: number): Prisma.AttachmentWhereInput {
+  return { id, uploaderId, messageId: null, coverFor: null, story: null, scheduled: null, sticker: null, expiresAt: { gt: new Date() } };
+}
+
 export function legacyStoredPath(value: string) {
   if (value.startsWith("/")) return legacyUrlPattern.exec(value)?.[1];
 

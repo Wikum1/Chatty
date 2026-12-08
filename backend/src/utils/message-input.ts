@@ -18,11 +18,12 @@ const schema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("event"), title: label, date: z.iso.date(),
     time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(), location: optionalText, notes: optionalText }),
   z.object({ kind: z.literal("sticker"), sticker: z.string().trim().min(1).max(120), label: optionalText }),
+  z.object({ kind: z.literal("image-sticker"), label: z.string().trim().min(1).max(80) }),
   z.object({ kind: z.literal("document"), ...fileCard }),
   z.object({ kind: z.literal("video"), ...fileCard })
 ]);
 
-const structuredKinds = new Set(["contact", "poll", "event", "sticker", "document", "video"]);
+const structuredKinds = new Set(["contact", "poll", "event", "sticker", "image-sticker", "document", "video"]);
 
 function readStructuredObject(content: string): Record<string, unknown> | null {
   if (!content.trimStart().startsWith("{")) return null;
@@ -73,7 +74,7 @@ export function validateStructuredMessage(content: string, type: string) {
   if (!parsed) return null;
   if (!parsed.success) throw new ApiError(400, "INVALID_MESSAGE", "Invalid structured message");
   const card = parsed.data;
-  const requiredType = card.kind === "document" || card.kind === "video" ? "FILE" : "TEXT";
+  const requiredType = card.kind === "image-sticker" ? "IMAGE" : card.kind === "document" || card.kind === "video" ? "FILE" : "TEXT";
   if (type !== requiredType) throw new ApiError(400, "INVALID_MESSAGE", "Structured content does not match the message type");
   return card;
 }

@@ -1,5 +1,6 @@
 import { Router } from "express";
-import { addGroupMember, archiveChat, listChats, pinChat, removeGroupMember, startDirectChat, startGroupChat } from "../controllers/chat.controller.js";
+import { addGroupMember, archiveChat, listChats, pinChat, removeGroupMember, startDirectChat, startGroupChat,
+  updateGroupRoleHttp, updateGroupRulesHttp } from "../controllers/chat.controller.js";
 import { requireAuth } from "../middleware/auth.js";
 import { rateLimit } from "../utils/rate-limit.js";
 import { chatPreferencesHttp, expirationHttp, listConversationContentHttp } from "../controllers/advanced-messages.controller.js";
@@ -22,4 +23,6 @@ chatRouter.post("/:chatId/scheduled", scheduleHttp);
 chatRouter.patch("/:chatId/scheduled/:id", editScheduleHttp);
 chatRouter.delete("/:chatId/scheduled/:id", cancelScheduleHttp);
 chatRouter.post("/:chatId/members", addGroupMember);
+chatRouter.patch("/:chatId/group-permissions", updateGroupRulesHttp);
+chatRouter.patch("/:chatId/members/:userId/role", updateGroupRoleHttp);
 chatRouter.delete("/:chatId/members/:userId", removeGroupMember);

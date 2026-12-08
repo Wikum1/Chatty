@@ -13,6 +13,8 @@ import { userRouter } from "./routes/user.routes.js";
 import { reportRouter } from "./routes/report.routes.js";
 import { contactRouter } from "./routes/contact.routes.js";
 import { communityRouter } from "./routes/community.routes.js";
+import { folderRouter } from "./routes/folder.routes.js";
+import { stickerRouter } from "./routes/sticker.routes.js";
 import { ApiError } from "./utils/api-error.js";
 import { rateLimit } from "./utils/rate-limit.js";
 
@@ -41,6 +43,8 @@ app.use("/api/messages", messageRouter);
 app.use("/api/reports", reportRouter);
 app.use("/api/contacts", contactRouter);
 app.use("/api/communities", communityRouter);
+app.use("/api/folders", folderRouter);
+app.use("/api/stickers", stickerRouter);
 
 app.use("/api", (_req, _res, next) => next(new ApiError(404, "NOT_FOUND", "Route not found")));
 app.use(errorHandler);

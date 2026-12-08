@@ -33,6 +33,7 @@ import { canShareText } from "@/lib/ai";
 import { spamWarning } from "@/lib/spam";
 import { AiTaskDialog } from "./AiDialogs";
 import { AdvancedAiDialog } from "./AdvancedAiDialog";
+import { usePaged } from "./usePaged";
 
 type StructuredContent =
   | {
@@ -62,6 +63,10 @@ type StructuredContent =
       notes?: string;
     }
   | {
+      kind: "image-sticker";
+      label: string;
+    }
+  | {
       kind: "sticker";
       sticker: string;
       label?: string;
@@ -84,6 +89,8 @@ function parseStructuredContent(content: string): StructuredContent | null {
         return hasText("title", "date") && optionalText("time", "location", "notes") ? parsed as StructuredContent : null;
       case "sticker":
         return hasText("sticker") ? parsed as StructuredContent : null;
+      case "image-sticker":
+        return hasText("label") ? parsed as StructuredContent : null;
       case "document":
       case "video":
         return hasText("title", "fileName") && optionalText("mimeType") &&
@@ -116,13 +123,43 @@ function receiptStatus(message: Message, members: ChatMember[]) {
   return "Sent";
 }
 
+function EditHistory({ messageId }: { messageId: number }) {
+  const page = usePaged<{ id: number; content: string; replacedAt: string }>(`/messages/${messageId}/revisions`);
+  return <div className="feature-list">
+    {page.busy && <p className="muted" role="status">Loading previous versions…</p>}
+    {page.error && <p className="form-error" role="alert">{page.error}</p>}
+    {!page.busy && !page.error && !page.entries.length && <p className="muted">No previous versions were saved.</p>}
+    {page.entries.map((entry) => <article className="feature-entry" key={entry.id}>
+      <time className="muted text-sm" dateTime={entry.replacedAt}>{new Date(entry.replacedAt).toLocaleString()}</time>
+      <p className="whitespace-pre-wrap break-words" dir="auto">{entry.content}</p>
+    </article>)}
+  </div>;
+}
+
+function renderMessageText(message: Message) {
+  const names = new Set(message.mentions?.map(({ username }) => username));
+  if (!names.size) return message.content;
+  const parts = [];
+  let start = 0;
+  for (const match of message.content.matchAll(/(?<![\p{L}\p{N}_.@])@([a-z0-9_]{3,24})(?![\p{L}\p{N}_])/giu)) {
+    if (!names.has(match[1].toLowerCase())) continue;
+    const index = match.index;
+    parts.push(message.content.slice(start, index), <strong className="message-mention" key={index}>{match[0]}</strong>);
+    start = index + match[0].length;
+  }
+  parts.push(message.content.slice(start));
+  return parts;
+}
+
 export function MessageBubble({
   message,
   isMine,
+  saveEditHistory,
   currentUserId,
   group,
   starred,
   canPin,
+  canEdit,
   onAction,
   members,
   onEdit,
@@ -136,10 +173,12 @@ export function MessageBubble({
 }: {
   message: Message;
   isMine: boolean;
+  saveEditHistory: boolean;
   currentUserId: number;
   group: boolean;
   starred: boolean;
   canPin: boolean;
+  canEdit: boolean;
   onAction: (action: MessageIntent) => void;
   members: ChatMember[];
   onEdit: (messageId: number, content: string) => void;
@@ -155,7 +194,7 @@ export function MessageBubble({
   const status = isMine ? receiptStatus(message, members) : undefined;
   const { mediaReady } = useAuth();
   const [failedAttachment, setFailedAttachment] = useState<string | null>(null);
-  const [action, setAction] = useState<"actions" | "edit" | "delete" | "react" | "reply" | "translate" | "transcribe" | null>(null);
+  const [action, setAction] = useState<"actions" | "edit" | "history" | "delete" | "react" | "reply" | "translate" | "transcribe" | null>(null);
   const [expired, setExpired] = useState<string | null>(null);
   useEffect(() => {
     const timestamp = message.expiresAt;
@@ -235,8 +274,10 @@ export function MessageBubble({
               )}
 
               {message.type === "IMAGE" && visibleAttachment && (
-                <img src={visibleAttachment} alt={message.attachment?.fileName || "Shared photo"} className="message-media"
-                  onError={() => setFailedAttachment(visibleAttachment)} />
+                <img src={visibleAttachment}
+                  alt={structured?.kind === "image-sticker" ? structured.label : message.attachment?.fileName || "Shared photo"}
+                  className={structured?.kind === "image-sticker" ? "message-media sticker-image" : "message-media"}
+                  loading="lazy" onError={() => setFailedAttachment(visibleAttachment)} />
               )}
 
               {message.type === "AUDIO" && visibleAttachment && (
@@ -328,7 +369,7 @@ export function MessageBubble({
               )}
 
               {!structured && (!attachmentUrl || message.content !== attachmentName) && (
-                <p className="message-text">{message.content}</p>
+                <p className="message-text">{renderMessageText(message)}</p>
               )}
             </>
           )}
@@ -371,7 +412,7 @@ export function MessageBubble({
         chatId={message.chatId} messageId={message.id} label={message.attachment?.fileName || "Voice message"}
         audioUrl={attachmentUrl} onClose={() => setAction(null)} />}
       {action && !gone && action !== "reply" && action !== "translate" && action !== "transcribe" && <Dialog title={{
-        actions: "Message actions", edit: "Edit message", delete: "Delete message?", react: "React to message"
+        actions: "Message actions", edit: "Edit message", history: "Edit history", delete: "Delete message?", react: "React to message"
       }[action]} onClose={() => setAction(null)}>
         {action === "actions" && <div className="message-action-list">
           <button type="button" className="btn-secondary" onClick={() => setAction("react")}><SmilePlus size={17} /> Add reaction</button>
@@ -389,10 +430,16 @@ export function MessageBubble({
           </button>}
           <button type="button" className="btn-secondary" onClick={() => run("select")}><CheckSquare size={17} /> Select message</button>
           {!isMine && <button type="button" className="btn-secondary" onClick={() => { setAction(null); onReport(); }}><Flag size={17} /> Report message</button>}
-          {isMine && !structured && <button type="button" className="btn-secondary" onClick={() => setAction("edit")}><Edit3 size={17} /> Edit</button>}
+          {isMine && canEdit && !structured && <button type="button" className="btn-secondary" onClick={() => setAction("edit")}><Edit3 size={17} /> Edit</button>}
+          {isMine && message.type === "TEXT" && message.isEdited && saveEditHistory &&
+            <button type="button" className="btn-secondary" onClick={() => setAction("history")}><Clock3 size={17} /> Edit history</button>}
           {isMine && <button type="button" className="btn-secondary danger-text" onClick={() => setAction("delete")}><Trash2 size={17} /> Delete for everyone</button>}
         </div>}
-        {action === "edit" && <form className="dialog-fields" onSubmit={(event) => {
+        {action === "history" && (isMine && saveEditHistory
+          ? <EditHistory key={message.editedAt} messageId={message.id} />
+          : <p className="muted">Edit history has been turned off.</p>)}
+        {action === "edit" && !canEdit && <p className="muted">Posting permissions have changed.</p>}
+        {action === "edit" && canEdit && <form className="dialog-fields" onSubmit={(event) => {
           event.preventDefault();
           const value = String(new FormData(event.currentTarget).get("message") ?? "");
           if (value.trim()) { onEdit(message.id, value); setAction(null); }

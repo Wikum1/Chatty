@@ -94,12 +94,13 @@ export function GroupDialog({ onClose, onCreate }: {
   </Dialog>;
 }
 
-export function ProfileDialog({ user, onClose, onSave, onLogout, onAccountSettings }: {
+export function ProfileDialog({ user, onClose, onSave, onLogout, onAccountSettings, onBackups }: {
   user: User;
   onClose: () => void;
   onSave: (fields: ProfileFields) => Promise<void>;
   onLogout: () => Promise<void>;
   onAccountSettings: () => void;
+  onBackups: () => void;
 }) {
   const { theme, setTheme } = useTheme();
   const { setUser, mediaReady } = useAuth();
@@ -182,6 +183,7 @@ export function ProfileDialog({ user, onClose, onSave, onLogout, onAccountSettin
     <button type="button" className="btn-secondary mt-3" onClick={onAccountSettings} disabled={busy}>
       <Settings2 size={17} /> Account settings
     </button>
+    <button type="button" className="btn-secondary mt-3" onClick={onBackups} disabled={busy}>Chat backups</button>
     {user.username && <button type="button" className="btn-secondary mt-3" aria-expanded={sharing}
       onClick={() => setSharing((value) => !value)}>{sharing ? "Hide contact card" : "Share contact"}</button>}
     {sharing && user.username && <ContactCard user={{ ...user, username: user.username }} />}
@@ -212,6 +214,8 @@ export function ConversationDetails({ chat, user, onClose, onRefresh, onLeave, o
   const [notice, setNotice] = useState("");
   const [tab, setTab] = useState<ConversationTab>(initialTab);
   const canManage = !group || admin;
+  const canInvite = group && !channel && (admin || !!chat.membersCanInvite);
+  const canPin = canManage || (!channel && !!chat.membersCanPin);
 
   async function modify(person: PublicUser, remove: boolean) {
     if (busy) return;
@@ -238,6 +242,19 @@ export function ConversationDetails({ chat, user, onClose, onRefresh, onLeave, o
     }
   }
 
+  async function changeRole(person: PublicUser, role: "ADMIN" | "MEMBER") {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await apiFetch(`/chats/${chat.id}/members/${person.id}/role`, { method: "PATCH",
+        body: JSON.stringify({ role }), signal: AbortSignal.timeout(10000) });
+      await onRefresh();
+      setNotice(person.name + (role === "ADMIN" ? " is now an admin." : " is now a member."));
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not update the member role."); }
+    finally { setBusy(false); }
+  }
+
   return <Dialog title={channel ? "Channel info" : group ? "Group info" : "Contact info"} onClose={() => { if (!busy) onClose(); }}>
     {tab === "about" && !group && mediaReady && peer?.coverUrl && <img src={peer.coverUrl} className="profile-cover" alt="" />}
     <div className="profile-summary"><Avatar name={title} image={image} size="lg" online={subtitle === "Online"} />
@@ -250,22 +267,27 @@ export function ConversationDetails({ chat, user, onClose, onRefresh, onLeave, o
       ] as const).map(([key, label]) => <button type="button" className="btn-secondary" key={key} aria-pressed={tab === key}
         onClick={() => setTab(key)} disabled={busy}>{label}</button>)}
     </div>
-    {tab !== "about" && tab !== "appearance" && <ConversationContent key={tab} chat={chat} category={tab} canPin={canManage} />}
+    {tab !== "about" && tab !== "appearance" && <ConversationContent key={tab} chat={chat} category={tab} canPin={canPin} />}
     {tab === "appearance" && <ConversationPreferences chat={chat} canManage={canManage} value={preferences} onSave={onPreferences} onRefresh={onRefresh} />}
     {tab === "about" && !group && peer?.about && <p className="contact-about">{peer.about}</p>}
     {tab === "about" && group && <div className="dialog-fields">
       {channel && <button type="button" className="btn-secondary justify-self-start" onClick={onCommunities}>Browse communities</button>}
-      {admin && !channel && <label className="field-label">Add a member
+      {admin && !channel && <GroupPermissions chat={chat} onRefresh={onRefresh} />}
+      {canInvite && <label className="field-label">Add a member
         <input className="form-input" type="search" placeholder="Search by name or email" value={query}
           onChange={(event) => setQuery(event.target.value)} disabled={busy || !!target} maxLength={191} />
       </label>}
-      {admin && !channel && !target && <PeoplePicker query={query} excluded={chat.members.map((member) => member.userId)}
+      {canInvite && !target && <PeoplePicker query={query} excluded={chat.members.map((member) => member.userId)}
         onSelect={(person) => void modify(person, false)} disabled={busy} />}
       <h3 className="member-heading">Members</h3>
       <ul className="member-list">
         {chat.members.map(({ userId, user: person, role }) => <li className="member-row" key={userId}>
           <Avatar name={person.name} image={person.avatarUrl} size="sm" />
           <div><strong>{person.name}{person.id === user.id ? " (you)" : ""}</strong><span className="muted">{role === "ADMIN" ? "Admin" : "Member"}</span></div>
+          {admin && !channel && (person.id !== user.id || chat.members.some((member) => member.userId !== user.id && member.role === "ADMIN")) &&
+            <button className="btn-secondary" type="button" disabled={busy || !!target}
+              aria-label={(role === "ADMIN" ? "Remove admin role from " : "Make admin ") + person.name}
+              onClick={() => void changeRole(person, role === "ADMIN" ? "MEMBER" : "ADMIN")}>{role === "ADMIN" ? "Remove admin" : "Make admin"}</button>}
           {admin && person.id !== user.id && <button className="icon-button danger-text" type="button" disabled={busy}
             aria-label={"Remove " + person.name} title={"Remove " + person.name} onClick={() => setTarget(person)}><UserMinus size={16} /></button>}
         </li>)}
@@ -283,6 +305,43 @@ export function ConversationDetails({ chat, user, onClose, onRefresh, onLeave, o
     {notice && <p className="muted mt-2" role="status">{notice}</p>}
     {error && <p className="form-error mt-2" role="alert">{error}</p>}
   </Dialog>;
+}
+
+function GroupPermissions({ chat, onRefresh }: { chat: Chat; onRefresh: () => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const permissions = [
+    ["membersCanSend", "Members can send messages", chat.membersCanSend !== false],
+    ["membersCanInvite", "Members can add people", !!chat.membersCanInvite],
+    ["membersCanPin", "Members can pin messages", !!chat.membersCanPin]
+  ] as const;
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await apiFetch(`/chats/${chat.id}/group-permissions`, { method: "PATCH",
+        body: JSON.stringify(Object.fromEntries(permissions.map(([key]) => [key, data.has(key)]))),
+        signal: AbortSignal.timeout(10000) });
+      await onRefresh();
+      setNotice("Group permissions saved.");
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not save group permissions."); }
+    finally { setBusy(false); }
+  }
+
+  return <form key={permissions.map(([, , checked]) => checked).join(":")} onSubmit={save} className="dialog-fields">
+    <h3 className="member-heading">Group permissions</h3>
+    {permissions.map(([name, label, checked]) => <label key={name} className="setting-check">
+      <input type="checkbox" name={name} defaultChecked={checked} disabled={busy} /> {label}
+    </label>)}
+    <button type="submit" className="btn-secondary justify-self-start" disabled={busy}>Save permissions</button>
+    {notice && <p className="muted" role="status">{notice}</p>}
+    {error && <p className="form-error" role="alert">{error}</p>}
+  </form>;
 }
 
 function ConversationPreferences({ chat, canManage, value, onSave, onRefresh }: {

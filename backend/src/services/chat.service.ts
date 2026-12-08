@@ -119,12 +119,40 @@ export async function createGroupChat(ownerId: number, title: string, memberIds:
 export async function addMemberToGroup(chatId: number, requesterId: number, userId: number) {
   return withChatLock(chatId, async (tx) => {
     const requester = await ensureChatMember(chatId, requesterId, tx);
-    const chat = await tx.chat.findUniqueOrThrow({ where: { id: chatId }, select: { type: true, communityId: true } });
+    const chat = await tx.chat.findUniqueOrThrow({ where: { id: chatId }, select: { type: true, communityId: true, membersCanInvite: true } });
     if (chat.type !== "GROUP") throw new ApiError(403, "GROUP_REQUIRED", "Membership changes require a group chat");
     if (chat.communityId) throw new ApiError(403, "COMMUNITY_CHANNEL", "Manage channel membership from Communities.");
-    if (requester.role !== "ADMIN") throw new ApiError(403, "GROUP_ADMIN_REQUIRED", "Only group admins can add members");
-    await lockActiveUsers(tx, [requesterId, userId]);
+    if (requester.role !== "ADMIN" && !chat.membersCanInvite) throw new ApiError(403, "GROUP_ADMIN_REQUIRED", "Only group admins can add members");
+    await ensurePairCanInteract(tx, requesterId, userId);
     return tx.chatMember.create({ data: { chatId, userId } });
+  });
+}
+
+async function requireGroupAdmin(tx: Prisma.TransactionClient, chatId: number, userId: number) {
+  const actor = await ensureChatMember(chatId, userId, tx);
+  const chat = await tx.chat.findUniqueOrThrow({ where: { id: chatId }, select: { type: true, communityId: true } });
+  if (chat.type !== "GROUP" || chat.communityId) throw new ApiError(403, "GROUP_REQUIRED", "This action requires a group chat.");
+  if (actor.role !== "ADMIN") throw new ApiError(403, "GROUP_ADMIN_REQUIRED", "Only group admins can change permissions.");
+}
+
+export async function updateGroupRules(chatId: number, userId: number,
+  changes: Partial<{ membersCanSend: boolean; membersCanInvite: boolean; membersCanPin: boolean }>) {
+  return withChatLock(chatId, async (tx) => {
+    await requireGroupAdmin(tx, chatId, userId);
+    return tx.chat.update({ where: { id: chatId }, data: changes,
+      select: { membersCanSend: true, membersCanInvite: true, membersCanPin: true } });
+  });
+}
+
+export async function updateGroupMemberRole(chatId: number, userId: number, targetId: number, role: MemberRole) {
+  return withChatLock(chatId, async (tx) => {
+    await requireGroupAdmin(tx, chatId, userId);
+    const target = await ensureChatMember(chatId, targetId, tx);
+    if (role === target.role) return;
+    if (role === "MEMBER" && await tx.chatMember.count({ where: { chatId, role: "ADMIN" } }) <= 1) {
+      throw new ApiError(409, "LAST_GROUP_ADMIN", "Choose another admin before removing this role.");
+    }
+    await tx.chatMember.update({ where: { chatId_userId: { chatId, userId: targetId } }, data: { role } });
   });
 }
 

@@ -58,7 +58,8 @@ export function useNotifications(userId: number | undefined, socket: Socket | nu
       if (preferences.browserNotifications && typeof Notification !== "undefined" &&
         Notification.permission === "granted" && (document.hidden || !document.hasFocus())) {
         try {
-          const notice = new Notification("Chatty", { body: "You received a message", tag, silent: true });
+          const body = message.mentions?.some((mention) => mention.userId === userId) ? "You were mentioned in a group" : "You received a message";
+          const notice = new Notification("Chatty", { body, tag, silent: true });
           notice.onclick = () => { window.focus(); notice.close(); };
         } catch {}
       }

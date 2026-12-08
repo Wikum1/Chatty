@@ -4,6 +4,7 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type D
 import {
   ArrowLeft,
   Archive,
+  AtSign,
   BarChart3,
   CalendarDays,
   CalendarClock,
@@ -44,7 +45,7 @@ import { EmptyState } from "@/components/common/Feedback";
 import type { UploadKind } from "@/lib/api";
 import { getChatDisplay } from "@/lib/chat";
 import { emojiCategories, stickerPacks } from "@/lib/emojiData";
-import type { Chat, Message, User } from "@/lib/types";
+import type { Chat, ChatMember, Message, User } from "@/lib/types";
 import type { ChatPreferences } from "@/lib/types";
 import { MessageBubble } from "./MessageBubble";
 import { useMessageSearch } from "./useMessageSearch";
@@ -53,6 +54,7 @@ import type { QueuedMessage } from "@/lib/messageQueue";
 import { ForwardDialog } from "./AdvancedDialogs";
 import { useMessageTools } from "./useMessageTools";
 import { ScheduleDialog } from "./ScheduleDialog";
+import { StickerPacks } from "./StickerPacks";
 import { AiTaskDialog } from "./AiDialogs";
 import { AdvancedAiDialog } from "./AdvancedAiDialog";
 import { ReportDialog, type ReportTarget } from "./ReportDialog";
@@ -63,6 +65,7 @@ type Props = {
   selectedChat: Chat | null;
   chats: Chat[];
   preferences: ChatPreferences | null;
+  saveEditHistory: boolean;
   onApplyMessages: (messages: Message[]) => void;
   messages: Message[];
   pendingMessages: QueuedMessage[];
@@ -81,8 +84,9 @@ type Props = {
   typingText: string;
   onTextChange: (value: string) => void;
   onSend: () => void;
-  onUploadAndSendFile: (file: File, kind: UploadKind) => Promise<boolean>;
+  onUploadAndSendFile: (file: File, kind: UploadKind, optimize?: boolean) => Promise<boolean>;
   onSendStructuredMessage: (content: Record<string, unknown>) => Promise<boolean>;
+  onSendStickerAsset: (sticker: { label: string; attachmentId: string }) => Promise<boolean>;
   onEditMessage: (messageId: number, content: string) => void;
   onDeleteMessage: (messageId: number) => void;
   onReactToMessage: (messageId: number, emoji: string) => void;
@@ -91,6 +95,7 @@ type Props = {
   onBlockUser?: () => void;
   onBackToChats: () => void;
   onOpenDetails: () => void;
+  onOpenBackups: () => void;
   onOpenPins: () => void;
   callBusy: boolean;
   onStartCall: (type: "voice" | "video") => void;
@@ -132,7 +137,7 @@ function queuedLabel(message: QueuedMessage) {
     try {
       const data = JSON.parse(message.content);
       if (data && typeof data === "object") {
-        const label = data.title || data.question || data.name || data.sticker;
+        const label = data.title || data.question || data.name || data.sticker || data.label;
         if (typeof label === "string") return label;
       }
     } catch {}
@@ -140,11 +145,31 @@ function queuedLabel(message: QueuedMessage) {
   return message.content;
 }
 
+function MentionPicker({ members, currentUserId, onChoose }: {
+  members: ChatMember[]; currentUserId: number; onChoose: (username: string) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const term = query.trim().toLocaleLowerCase().replace(/^@/, "");
+  const matches = members.filter(({ user }) => user.id !== currentUserId && user.username &&
+    (user.username.includes(term) || user.name.toLocaleLowerCase().includes(term)));
+  return <div className="dialog-fields">
+    <label className="field-label">Find group members<input className="form-input" type="search" maxLength={100}
+      value={query} onChange={(event) => setQuery(event.target.value)} /></label>
+    <div className="feature-list">
+      {matches.slice(0, 30).map(({ user }) => <button key={user.id} type="button" className="btn-secondary justify-self-start"
+        onClick={() => { if (user.username) onChoose(user.username); }}>{user.name} (@{user.username})</button>)}
+      {!matches.length && <p className="muted">No matching group members with usernames.</p>}
+      {matches.length > 30 && <p className="muted text-sm">Search by name or username to narrow the list.</p>}
+    </div>
+  </div>;
+}
+
 export function ChatWindow({
   currentUser,
   selectedChat,
   chats,
   preferences,
+  saveEditHistory,
   onApplyMessages,
   messages,
   pendingMessages,
@@ -165,6 +190,7 @@ export function ChatWindow({
   onSend,
   onUploadAndSendFile,
   onSendStructuredMessage,
+  onSendStickerAsset,
   onEditMessage,
   onDeleteMessage,
   onReactToMessage,
@@ -173,6 +199,7 @@ export function ChatWindow({
   onBlockUser,
   onBackToChats,
   onOpenDetails,
+  onOpenBackups,
   onOpenPins,
   callBusy,
   onStartCall,
@@ -182,7 +209,7 @@ export function ChatWindow({
   const [moreOpen, setMoreOpen] = useState(false);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [miniPanel, setMiniPanel] = useState<string | null>(null);
-  const [toolPanel, setToolPanel] = useState<"contact" | "poll" | "event" | "sticker" | "emoji" | null>(null);
+  const [toolPanel, setToolPanel] = useState<"contact" | "poll" | "event" | "sticker" | "sticker-packs" | "emoji" | "mention" | null>(null);
   const [uploading, setUploading] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [confirmBlock, setConfirmBlock] = useState(false);
@@ -219,6 +246,8 @@ export function ChatWindow({
 
   const documentInputRef = useRef<HTMLInputElement | null>(null);
   const mediaInputRef = useRef<HTMLInputElement | null>(null);
+  const gifInputRef = useRef<HTMLInputElement | null>(null);
+  const optimizePicker = useRef(false);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const audioInputRef = useRef<HTMLInputElement | null>(null);
   const chatId = selectedChat?.id;
@@ -414,10 +443,11 @@ export function ChatWindow({
   }
   const membership = selectedChat.members.find((member) => member.userId === currentUser.id);
   const channel = !!selectedChat.communityId;
-  const canPost = !channel || membership?.role === "ADMIN";
+  const canPost = (!channel && selectedChat.membersCanSend !== false) || membership?.role === "ADMIN";
+  const canPin = selectedChat.type === "DIRECT" || membership?.role === "ADMIN" || (!channel && !!selectedChat.membersCanPin);
   const reportPeer = selectedChat.type === "DIRECT" ? selectedChat.members.find((member) => member.userId !== currentUser.id) : undefined;
 
-  async function uploadFiles(files: FileList | null, kind?: UploadKind) {
+  async function uploadFiles(files: FileList | null, kind?: UploadKind, optimize = false) {
     const selectedFiles = Array.from(files ?? []);
     if (!selectedFiles.length || !chatId || fileBatches.current.has(chatId)) return;
     fileBatches.current.add(chatId);
@@ -425,7 +455,7 @@ export function ChatWindow({
     try {
       for (const file of selectedFiles) {
         const category = kind ?? droppedFileKind(file);
-        await onUploadAndSendFile(file, category);
+        await onUploadAndSendFile(file, category, optimize);
       }
     } finally {
       fileBatches.current.delete(chatId);
@@ -462,7 +492,9 @@ export function ChatWindow({
   }
 
   async function handleMediaChange(event: React.ChangeEvent<HTMLInputElement>) {
-    await uploadFiles(event.target.files, "media");
+    const optimize = optimizePicker.current;
+    optimizePicker.current = false;
+    await uploadFiles(event.target.files, "media", optimize);
     event.target.value = "";
   }
 
@@ -568,6 +600,21 @@ export function ChatWindow({
     if (await sendCard({ kind: "sticker", sticker })) setToolPanel(null);
   }
 
+  function insertMention(username: string) {
+    const field = composer.current;
+    if (!field) return;
+    const before = text.slice(0, field.selectionStart);
+    const after = text.slice(field.selectionEnd);
+    const addition = (before && !/\s$/.test(before) ? " " : "") + "@" + username + " ";
+    onTextChange(before + addition + after);
+    setToolPanel(null);
+    requestAnimationFrame(() => {
+      if (currentChat.current !== selectedChat?.id || composer.current !== field) return;
+      field.focus();
+      field.setSelectionRange(before.length + addition.length, before.length + addition.length);
+    });
+  }
+
   const attachmentOptions = [
     {
       label: "Document",
@@ -579,7 +626,19 @@ export function ChatWindow({
       label: "Photos & videos",
       icon: ImageIcon,
       color: "text-sky-500",
-      onClick: () => mediaInputRef.current?.click(),
+      onClick: () => { optimizePicker.current = false; mediaInputRef.current?.click(); },
+    },
+    {
+      label: "Optimize photos & videos",
+      icon: CloudUpload,
+      color: "text-sky-500",
+      onClick: () => { optimizePicker.current = true; mediaInputRef.current?.click(); },
+    },
+    {
+      label: "GIF from device",
+      icon: ImageIcon,
+      color: "text-pink-500",
+      onClick: () => gifInputRef.current?.click(),
     },
     {
       label: "Camera",
@@ -664,6 +723,9 @@ export function ChatWindow({
               {canPost && <button type="button" onClick={() => { setMoreOpen(false); moreTrigger.current?.focus(); setScheduling(true); }}>
                 <CalendarClock size={17} /> Scheduled messages
               </button>}
+              <button type="button" onClick={() => { setMoreOpen(false); moreTrigger.current?.focus(); onOpenBackups(); }}>
+                <CloudUpload size={17} /> Chat backups
+              </button>
               <button type="button" onClick={() => { setMoreOpen(false); moreTrigger.current?.focus(); tools.start(); }}>
                 <CheckSquare size={17} /> Select messages
               </button>
@@ -809,10 +871,17 @@ export function ChatWindow({
         </div>
       )}
 
-      {toolPanel && (
+      {toolPanel && canPost && (
         <Dialog title={{ contact: "Share a contact", poll: "Create a poll", event: "Share an event",
-          sticker: "Send a sticker", emoji: "Choose emoji" }[toolPanel]} onClose={() => { setToolPanel(null); setMiniPanel(null); }}>
+          sticker: "Send a sticker", "sticker-packs": "Custom sticker packs", emoji: "Choose emoji",
+          mention: "Mention a group member" }[toolPanel]} onClose={() => { setToolPanel(null); setMiniPanel(null); }}>
           {miniPanel && <p className="form-error mb-3" role="alert">{miniPanel}</p>}
+          {toolPanel === "mention" && <MentionPicker members={selectedChat.members} currentUserId={currentUser.id} onChoose={insertMention} />}
+          {toolPanel === "sticker-packs" && <StickerPacks onSend={async (sticker) => {
+            const queued = await onSendStickerAsset(sticker);
+            if (queued) setToolPanel(null);
+            return queued;
+          }} />}
           {toolPanel === "contact" && (
             <form onSubmit={submitContact} className="grid gap-2 sm:grid-cols-3">
               <input
@@ -924,6 +993,7 @@ export function ChatWindow({
 
           {toolPanel === "sticker" && (
             <div className="space-y-3">
+              <button type="button" className="btn-secondary" onClick={() => setToolPanel("sticker-packs")}>Custom sticker packs</button>
               <div className="flex gap-2 overflow-x-auto pb-1">
                 {stickerPacks.map((pack) => (
                   <button
@@ -1045,10 +1115,12 @@ export function ChatWindow({
                 <MessageBubble
                   message={message}
                   isMine={message.senderId === currentUser.id}
+                  saveEditHistory={saveEditHistory}
                   currentUserId={currentUser.id}
                   group={selectedChat.type === "GROUP"}
                   starred={tools.starred.has(message.id)}
-                  canPin={selectedChat.type === "DIRECT" || membership?.role === "ADMIN"}
+                  canPin={canPin}
+                  canEdit={canPost}
                   onAction={(intent) => tools.action(intent, message)}
                   members={selectedChat.members}
                   onEdit={onEditMessage}
@@ -1127,6 +1199,11 @@ export function ChatWindow({
             capture="environment"
             onChange={handleCameraChange}
           />
+          <input key={`gif:${chatId}`} ref={gifInputRef} type="file" className="hidden" accept=".gif,image/gif"
+            multiple onChange={(event) => {
+              const field = event.currentTarget;
+              void uploadFiles(field.files, "media").finally(() => { field.value = ""; });
+            }} />
 
           <input
             key={`audio:${chatId}`}
@@ -1145,6 +1222,9 @@ export function ChatWindow({
               onClick={() => { setAttachMenuOpen((previous) => !previous); setMoreOpen(false); }}
               className="icon-button" aria-label="Attach" title="Attach" aria-expanded={attachMenuOpen}><Paperclip size={20} /></button>
             {attachMenuOpen && <div className="floating-menu attachment-menu">
+              {selectedChat.type === "GROUP" && <button type="button" onClick={() => {
+                setMiniPanel(null); setAttachMenuOpen(false); setToolPanel("mention");
+              }}><AtSign size={19} /><span>Mention member</span></button>}
               {attachmentOptions.map(({ label, icon: Icon, color, onClick }) => (
                 <button key={label} type="button" onClick={() => {
                   attachTrigger.current?.focus(); setMiniPanel(null); setAttachMenuOpen(false); onClick();
@@ -1191,7 +1271,7 @@ export function ChatWindow({
             </button>
           )}
         </div>
-      </footer> : <footer className="chat-footer"><p className="channel-read-only muted">Only channel admins can post.</p></footer>}
+      </footer> : <footer className="chat-footer"><p className="channel-read-only muted">{channel ? "Only channel admins can post." : "Only group admins can post."}</p></footer>}
     </section>
   );
 }

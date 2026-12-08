@@ -1,6 +1,6 @@
 import type { Request, Response } from "express";
 import { z } from "zod";
-import { createMessage, deleteMessageForEveryone, editMessage } from "../services/message.service.js";
+import { createMessage, deleteMessageForEveryone, editMessage, getMessageRevisions } from "../services/message.service.js";
 import { getChatMessages, syncChatMessages } from "../services/message-history.service.js";
 import { recordReceipts } from "../services/message-receipts.service.js";
 import { addReaction } from "../services/reaction.service.js";
@@ -12,8 +12,11 @@ const pageInput = z.object({ before: pathId.optional(), limit: pathId.pipe(z.num
 
 export async function listMessages(req: Request, res: Response) {
   const chatId = pathId.parse(req.params.chatId);
-  const query = pageInput.parse(req.query);
-  return res.json(await getChatMessages(chatId, req.user!.userId, { beforeId: query.before, limit: query.limit ?? 100 }));
+  const date = z.iso.datetime().transform((value) => new Date(value)).optional();
+  const query = pageInput.extend({ since: date, until: date }).refine(({ since, until }) => !since || !until || since < until).parse(req.query);
+  return res.json(await getChatMessages(chatId, req.user!.userId, {
+    beforeId: query.before, limit: query.limit ?? 100, since: query.since, until: query.until
+  }));
 }
 
 export async function searchMessages(req: Request, res: Response) {
@@ -66,6 +69,10 @@ export async function editMessageHttp(req: Request, res: Response) {
   const message = await editMessage(pathId.parse(req.params.messageId), actorId, content);
   await publishMessage(message, "message_edited", actorId);
   return res.json({ message });
+}
+
+export async function listRevisionsHttp(req: Request, res: Response) {
+  return res.json(await getMessageRevisions(pathId.parse(req.params.messageId), req.user!.userId));
 }
 
 export async function deleteEveryoneHttp(req: Request, res: Response) {

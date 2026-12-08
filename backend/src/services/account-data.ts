@@ -8,7 +8,8 @@ import { assertSessionActive, type JwtPayload } from "../utils/jwt.js";
 import { invalidateAccountSessions, requireCurrentAccount, verifySecondFactor } from "./account-mfa.js";
 import { removeGroupMembership } from "./chat.service.js";
 import { removeCommunityMembership } from "./community.js";
-import { visibleMessages } from "./message.service.js";
+import { removeStickerPacks } from "./stickers.js";
+import { revisionCutoff, visibleMessages } from "./message.service.js";
 import { Prisma } from "@prisma/client";
 
 export type Credentials = { password: string; code?: string };
@@ -45,7 +46,17 @@ export async function deleteAccount(session: JwtPayload, credentials: Credential
     await tx.story.deleteMany({ where: { userId } });
     await tx.storyView.deleteMany({ where: { viewerId: userId } });
     await tx.messageStar.deleteMany({ where: { userId } });
+    await tx.chatFolder.deleteMany({ where: { userId } });
+    await tx.messageRevision.deleteMany({ where: { senderId: userId } });
+    await tx.messageMention.deleteMany({ where: { userId } });
+    const scheduled = await tx.scheduledMessage.findMany({
+      where: { senderId: userId, attachmentId: { not: null }, state: { in: ["PENDING", "FAILED"] } }, select: { attachmentId: true }
+    });
     await tx.scheduledMessage.deleteMany({ where: { senderId: userId } });
+    if (scheduled.length) await tx.attachment.updateMany({
+      where: { id: { in: scheduled.flatMap(({ attachmentId }) => attachmentId ? [attachmentId] : []) } }, data: { expiresAt: at }
+    });
+    await removeStickerPacks(tx, userId);
     await tx.loginEvent.deleteMany({ where: { userId } });
     await tx.accountToken.deleteMany({ where: { userId } });
     await tx.mfaRecoveryCode.deleteMany({ where: { userId } });
@@ -58,7 +69,7 @@ export async function deleteAccount(session: JwtPayload, credentials: Credential
     await tx.user.update({ where: { id: userId }, data: {
       name: "Deleted account", username: null, email: `${randomUUID()}@deleted.invalid`, password: "!", about: "", avatarUrl: null,
       coverAttachmentId: null,
-      isOnline: false, lastSeen: null, showOnline: false, showLastSeen: false, discoverable: false,
+      isOnline: false, lastSeen: null, showOnline: false, showLastSeen: false, discoverable: false, saveEditHistory: false,
       browserNotifications: false, notificationSounds: false, securityAlerts: false, emailVerifiedAt: null,
       mfaSecret: null, mfaPendingSecret: null, mfaPendingUntil: null, mfaLastStep: 0, deletedAt: at
     } });
@@ -81,7 +92,8 @@ export async function exportAccount(session: JwtPayload, credentials: Credential
     await verifySecondFactor(tx, userId, account, credentials.code);
     return tx.user.findUniqueOrThrow({ where: { id: userId }, select: {
       id: true, name: true, username: true, email: true, emailVerifiedAt: true, about: true, avatarUrl: true, createdAt: true,
-      discoverable: true, showOnline: true, showLastSeen: true, browserNotifications: true, notificationSounds: true, securityAlerts: true
+      discoverable: true, showOnline: true, showLastSeen: true, browserNotifications: true, notificationSounds: true,
+      securityAlerts: true, saveEditHistory: true
     } });
   });
   const at = new Date();
@@ -121,6 +133,11 @@ export async function exportAccount(session: JwtPayload, credentials: Credential
       where: { id: { gt: after }, senderId: userId, chat: ownChats, createdAt: { lte: at } }, orderBy: { id: "asc" }, take: 100,
       select: { id: true, chatId: true, content: true, sendAt: true, state: true, createdAt: true }
     }));
+    await list<{ id: number }>("editHistory", (after) => prisma.messageRevision.findMany({
+      where: { id: { gt: after }, senderId: userId, sender: { saveEditHistory: true },
+        message: { ...visibleMessages(), chat: ownChats }, replacedAt: { gte: revisionCutoff(at), lte: at } },
+      orderBy: { id: "asc" }, take: 100, select: { id: true, messageId: true, content: true, replacedAt: true }
+    }));
     await list<{ id: number }>("stories", (after) => prisma.story.findMany({
       where: { userId, id: { gt: after }, expiresAt: { gt: new Date() }, createdAt: { lte: at } }, orderBy: { id: "asc" }, take: 100,
       select: { id: true, content: true, private: true, isStatus: true, createdAt: true, expiresAt: true }
@@ -134,12 +151,13 @@ export async function exportAccount(session: JwtPayload, credentials: Credential
       select: { id: true, userAgent: true, newBrowser: true, createdAt: true }
     }));
     await assertSessionActive(session);
-    const [memberships, blocked, starred] = await Promise.all([
+    const [memberships, blocked, starred, folders] = await Promise.all([
       prisma.chatMember.findMany({ where: { userId }, select: { chatId: true, role: true, isMuted: true, isPinned: true, isArchived: true, joinedAt: true } }),
       prisma.block.findMany({ where: { blockerId: userId }, select: { blockedId: true, createdAt: true } }),
-      prisma.messageStar.findMany({ where: { userId, message: { ...visibleMessages(), chat: ownChats } }, select: { messageId: true } })
+      prisma.messageStar.findMany({ where: { userId, message: { ...visibleMessages(), chat: ownChats } }, select: { messageId: true } }),
+      prisma.chatFolder.findMany({ where: { userId }, select: { name: true, entries: { select: { chatId: true } } } })
     ]);
-    await send(`,"memberships":${JSON.stringify(memberships)},"blocked":${JSON.stringify(blocked)},"starred":${JSON.stringify(starred)}}`);
+    await send(`,"memberships":${JSON.stringify(memberships)},"blocked":${JSON.stringify(blocked)},"starred":${JSON.stringify(starred)},"folders":${JSON.stringify(folders)}}`);
     res.end();
   } catch (error) {
     if (res.headersSent) res.destroy();

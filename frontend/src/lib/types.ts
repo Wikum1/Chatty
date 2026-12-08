@@ -57,6 +57,8 @@ export type Message = {
   attachment?: { fileName: string; mimeType: string; size: number } | null;
   replyToId?: number | null;
   isEdited: boolean;
+  editedAt?: string | null;
+  mentions?: { userId: number; username: string }[];
   deletedForEveryone: boolean;
   createdAt: string;
   sender: Pick<User, "id" | "name" | "avatarUrl" | "isOnline">;
@@ -69,6 +71,9 @@ export type Chat = {
   type: "DIRECT" | "GROUP";
   communityId?: number | null;
   privateChannel?: boolean;
+  membersCanSend?: boolean;
+  membersCanInvite?: boolean;
+  membersCanPin?: boolean;
   title?: string | null;
   imageUrl?: string | null;
   latestMessage?: Message | null;
@@ -84,10 +89,13 @@ export type ChatPreferences = {
   bubbleTheme: "violet" | "teal" | "rose" | "slate" | null;
 };
 
+export type ChatFolder = { id: number; name: string; chatIds: number[] };
+
 export type AccountPreferences = {
   discoverable: boolean;
   browserNotifications: boolean;
   notificationSounds: boolean;
   showOnline: boolean;
   showLastSeen: boolean;
+  saveEditHistory: boolean;
 };

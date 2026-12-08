@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { ApiRequestError, apiFetch, getToken, uploadChatFile, type UploadKind } from "@/lib/api";
+import { ApiRequestError, apiFetch, getToken, uploadedMessageInfo, uploadChatFile, type UploadKind } from "@/lib/api";
 import { listQueuedMessages, removeQueuedMessage, saveQueuedMessage, type QueuedMessage } from "@/lib/messageQueue";
 import type { Message } from "@/lib/types";
 
-type QueueInput = { chatId: number; content: string; file?: File; kind?: UploadKind };
+type QueueInput = { chatId: number; content: string; file?: File; kind?: UploadKind;
+  type?: QueuedMessage["type"]; attachmentId?: string };
 type Worker = { userId: number; changed: () => void };
 
 async function sendQueuedMessage(entry: QueuedMessage, token: string, signal: AbortSignal) {
@@ -17,12 +18,7 @@ async function sendQueuedMessage(entry: QueuedMessage, token: string, signal: Ab
     if (message.file && message.kind && !message.attachmentId) {
       const { file } = await uploadChatFile(message.file, message.kind, AbortSignal.any([signal, AbortSignal.timeout(90000)]));
       ensureCurrentAccount();
-      const type = file.mimeType.startsWith("image/") ? "IMAGE" : file.mimeType.startsWith("audio/") ? "AUDIO" : "FILE";
-      const content = type === "FILE" ? JSON.stringify({
-        kind: file.mimeType.startsWith("video/") ? "video" : "document",
-        title: file.fileName, fileName: file.fileName, mimeType: file.mimeType, size: file.size
-      }) : message.kind === "voice" ? "Voice message" : file.fileName;
-      message = { ...message, type, content, attachmentId: file.id };
+      message = { ...message, ...uploadedMessageInfo(file, message.kind === "voice" ? "Voice message" : undefined) };
       // Keep the upload ID across timeouts so a committed send can be replayed exactly.
       await saveQueuedMessage(message);
     }
@@ -172,7 +168,7 @@ export function useMessageOutbox(userId: number | undefined, token: string | nul
     if (!userId || !token || getToken() !== token) return false;
     try {
       if (input.file && input.file.size > 50 * 1024 * 1024) throw new Error("File must be 50MB or smaller");
-      await saveQueuedMessage({ ...input, id: crypto.randomUUID(), userId, createdAt: Date.now(), type: "TEXT" });
+      await saveQueuedMessage({ ...input, id: crypto.randomUUID(), userId, createdAt: Date.now(), type: input.type ?? "TEXT" });
       if (worker.current?.userId === userId) worker.current.changed();
       return true;
     } catch (error) {

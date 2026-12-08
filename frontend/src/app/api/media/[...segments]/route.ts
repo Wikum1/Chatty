@@ -11,7 +11,7 @@ const responseHeaders = [
 async function proxyMedia(request: Request, { params }: MediaRoute) {
   const { segments } = await params;
   const session = segments.length === 1 && segments[0] === "session";
-  const media = segments.length === 2 && ["messages", "stories", "covers"].includes(segments[0]) && /^\d+$/.test(segments[1]);
+  const media = segments.length === 2 && ["messages", "stories", "covers", "stickers"].includes(segments[0]) && /^\d+$/.test(segments[1]);
   const mutating = request.method === "POST" || request.method === "DELETE";
   if (mutating ? !session : !media) return new Response(null, { status: 404 });
 

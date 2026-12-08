@@ -6,11 +6,12 @@ import { ApiError } from "../utils/api-error.js";
 const lastId = 2147483647;
 
 export async function getChatMessages(chatId: number, userId: number, options: {
-  beforeId?: number; limit: number; query?: string;
+  beforeId?: number; limit: number; query?: string; since?: Date; until?: Date;
 }) {
   return withChatLock(chatId, async (tx) => {
     await ensureChatMember(chatId, userId, tx);
-    const where: Prisma.MessageWhereInput = { chatId, id: { lt: options.beforeId } };
+    const where: Prisma.MessageWhereInput = { chatId, id: { lt: options.beforeId },
+      ...(options.since || options.until ? { createdAt: { gte: options.since, lt: options.until } } : {}) };
     if (options.query) {
       const term = options.query.replace(/[\\%_]/g, "\\$&");
       where.AND = [visibleMessages(), { OR: [

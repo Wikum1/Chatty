@@ -16,6 +16,7 @@
     "test:advanced-ai": "node --test test/advanced-ai.test.mjs",
     "test:accounts": "node --test test/account-*.test.mjs",
     "test:social": "node --test test/social-*.test.mjs",
+    "test:private-messaging": "node --test test/private-messaging.test.mjs test/messaging-media.test.mjs test/chat-backup.test.mjs",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "prisma:studio": "prisma studio"

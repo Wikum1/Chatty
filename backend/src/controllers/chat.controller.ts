@@ -1,6 +1,7 @@
 import type { Request, Response } from "express";
 import { z } from "zod";
-import { addMemberToGroup, createGroupChat, createOrGetDirectChat, getMyChats, removeMemberFromGroup } from "../services/chat.service.js";
+import { addMemberToGroup, createGroupChat, createOrGetDirectChat, getMyChats, removeMemberFromGroup,
+  updateGroupMemberRole, updateGroupRules } from "../services/chat.service.js";
 import { ensureChatMember, withChatLock } from "../services/chat-access.js";
 import { entityId, pathId, webUrl } from "../utils/request-input.js";
 import { publishChat } from "../socket/realtime.js";
@@ -80,4 +81,21 @@ export async function removeGroupMember(req: Request, res: Response) {
   await removeMemberFromGroup(chatId, req.user!.userId, userId);
   await publishChat(chatId, [{ event: "chat_updated", payload: { chatId } }], { removedUserId: userId });
   return res.json({ message: "Member removed" });
+}
+
+export async function updateGroupRulesHttp(req: Request, res: Response) {
+  const chatId = pathId.parse(req.params.chatId);
+  const rules = z.strictObject({ membersCanSend: z.boolean().optional(), membersCanInvite: z.boolean().optional(),
+    membersCanPin: z.boolean().optional() }).refine((changes) => Object.keys(changes).length > 0).parse(req.body);
+  const value = await updateGroupRules(chatId, req.user!.userId, rules);
+  await publishChat(chatId, [{ event: "chat_updated", payload: { chatId } }]);
+  return res.json(value);
+}
+
+export async function updateGroupRoleHttp(req: Request, res: Response) {
+  const chatId = pathId.parse(req.params.chatId);
+  const { role } = z.strictObject({ role: z.enum(["ADMIN", "MEMBER"]) }).parse(req.body);
+  await updateGroupMemberRole(chatId, req.user!.userId, pathId.parse(req.params.userId), role);
+  await publishChat(chatId, [{ event: "chat_updated", payload: { chatId } }]);
+  return res.status(204).end();
 }

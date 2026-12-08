@@ -99,18 +99,18 @@ export async function starIds(chatId: number, userId: number, ids: number[]) {
   });
 }
 
-export async function requireChatManager(tx: Prisma.TransactionClient, chatId: number, userId: number) {
+export async function requireChatManager(tx: Prisma.TransactionClient, chatId: number, userId: number, pinning = false) {
   const membership = await ensureChatMember(chatId, userId, tx);
   await authorizeChatAction(tx, chatId, userId);
-  const chat = await tx.chat.findUniqueOrThrow({ where: { id: chatId }, select: { type: true } });
-  if (chat.type === "GROUP" && membership.role !== "ADMIN") {
+  const chat = await tx.chat.findUniqueOrThrow({ where: { id: chatId }, select: { type: true, communityId: true, membersCanPin: true } });
+  if (chat.type === "GROUP" && membership.role !== "ADMIN" && !(pinning && !chat.communityId && chat.membersCanPin)) {
     throw new ApiError(403, "GROUP_ADMIN_REQUIRED", "Only group admins can change this setting");
   }
 }
 
 export async function pinMessage(chatId: number, userId: number, messageId: number, pinned: boolean) {
   return withChatLock(chatId, async (tx) => {
-    await requireChatManager(tx, chatId, userId);
+    await requireChatManager(tx, chatId, userId, true);
     const message = await tx.message.findFirst({ where: { id: messageId, chatId, ...visibleMessages() }, include: messageInclude });
     if (!message) throw new ApiError(404, "MESSAGE_NOT_FOUND", "Message not found");
     if (Boolean(message.pinnedAt) === pinned) return presentMessage(message);

@@ -26,9 +26,10 @@ function previewTime(value: string) {
   return date.toDateString() === new Date().toDateString() ? messageTime.format(date) : messageDay.format(date);
 }
 
-export function WorkspaceNav({ currentUser, filter, onFilterChange, onSettings, onStarred, onNotifications, onStories, unread, onCalls, missedCalls, onAssistant, onContacts }: {
+export function WorkspaceNav({ currentUser, filter, folderOpen, onFilterChange, onSettings, onStarred, onNotifications, onStories, unread, onCalls, missedCalls, onAssistant, onContacts }: {
   currentUser: User;
   filter: ChatFilter;
+  folderOpen: boolean;
   onFilterChange: (filter: ChatFilter) => void;
   onSettings: () => void;
   onStarred: () => void;
@@ -45,7 +46,7 @@ export function WorkspaceNav({ currentUser, filter, onFilterChange, onSettings, 
       <div className="rail-brand" aria-label="Chatty"><Brand markOnly /></div>
       <div className="rail-links">
         {views.map(({ id, label, icon: Icon }) => (
-          <button key={id} type="button" className="rail-link" aria-pressed={filter === id}
+          <button key={id} type="button" className="rail-link" aria-pressed={!folderOpen && filter === id}
             onClick={() => onFilterChange(id)}>
             <Icon size={20} strokeWidth={1.8} /><span>{label}</span>
           </button>
@@ -89,6 +90,7 @@ type Props = {
   selectedChatId?: number;
   search: string;
   chatFilter: ChatFilter;
+  folderName?: string;
   loading: boolean;
   error: string;
   onRetry: () => void;
@@ -97,19 +99,21 @@ type Props = {
   onStartDirectChat: (userId: number) => void;
   onCreateGroup: () => void;
   onCommunities: () => void;
+  onFolders: () => void;
+  onClearFolder: () => void;
   onTogglePin: (chat: Chat) => void;
   onToggleArchive: (chat: Chat) => void;
 };
 
 export function ChatSidebar({
-  currentUser, chats, selectedChatId, search, chatFilter, loading, error, onRetry,
-  onSearchChange, onSelectChat, onStartDirectChat, onCreateGroup, onCommunities, onTogglePin, onToggleArchive
+  currentUser, chats, selectedChatId, search, chatFilter, folderName, loading, error, onRetry,
+  onSearchChange, onSelectChat, onStartDirectChat, onCreateGroup, onCommunities, onFolders, onClearFolder, onTogglePin, onToggleArchive
 }: Props) {
   const input = useRef<HTMLInputElement>(null);
-  const people = usePeopleSearch(search);
+  const people = usePeopleSearch(folderName ? "" : search);
   const query = search.trim().toLocaleLowerCase();
   const matching = query ? chats.filter((chat) => getChatDisplay(chat, currentUser.id).title.toLocaleLowerCase().includes(query)) : chats;
-  const heading = chatFilter === "chats" ? "Chats" : chatFilter === "groups" ? "Groups" : "Archive";
+  const heading = folderName ?? (chatFilter === "chats" ? "Chats" : chatFilter === "groups" ? "Groups" : "Archive");
 
   return (
     <aside className="workspace-sidebar" aria-labelledby="sidebar-title">
@@ -119,10 +123,15 @@ export function ChatSidebar({
           <SquarePen size={17} /><span>New group</span>
         </button>
       </header>
-      {chatFilter === "groups" && <button className="btn-secondary sidebar-communities" type="button" onClick={onCommunities}>Communities</button>}
+      <div className="sidebar-shortcuts">
+        <button className="btn-secondary" type="button" onClick={onFolders}>Folders</button>
+        {folderName && <button className="btn-secondary" type="button" onClick={onClearFolder}>Close folder</button>}
+        {!folderName && chatFilter === "groups" && <button className="btn-secondary" type="button" onClick={onCommunities}>Communities</button>}
+      </div>
       <div className="sidebar-search search-field">
         <Search size={17} aria-hidden="true" />
-        <input ref={input} type="search" aria-label="Search people and chats" placeholder="Search people or chats" value={search} maxLength={191}
+        <input ref={input} type="search" aria-label={folderName ? "Search folder" : "Search people and chats"}
+          placeholder={folderName ? "Search folder" : "Search people or chats"} value={search} maxLength={191}
           onChange={(event) => onSearchChange(event.target.value)} />
         {search && <button type="button" className="icon-button" aria-label="Clear search" onClick={() => { onSearchChange(""); input.current?.focus(); }}><X size={16} /></button>}
       </div>
@@ -163,11 +172,12 @@ export function ChatSidebar({
           );
         })}
         {!query && !loading && !error && !chats.length && (
-          <EmptyState title={chatFilter === "archive" ? "Your archive is empty" : chatFilter === "groups" ? "No group chats yet" : "No chats yet"}
+          <EmptyState title={folderName ? "This folder is empty" : chatFilter === "archive" ? "Your archive is empty" : chatFilter === "groups" ? "No group chats yet" : "No chats yet"}
             icon={chatFilter === "archive" ? Archive : chatFilter === "groups" ? Users : MessageCircle}
-            description={chatFilter === "archive" ? "Archived conversations appear here." : chatFilter === "groups" ? "Create a group to bring people together." : "Search for someone to start a conversation."} />
+            description={folderName ? "Choose conversations from Folders." : chatFilter === "archive" ? "Archived conversations appear here." : chatFilter === "groups" ? "Create a group to bring people together." : "Search for someone to start a conversation."} />
         )}
-        {query && <>
+        {query && folderName && !matching.length && <p className="sidebar-note">No chats match your search.</p>}
+        {query && !folderName && <>
           <h2 className="list-label">People</h2>
           {people.busy && <ListSkeleton rows={2} label="Searching people" />}
           {people.error && <p className="form-error mx-2" role="alert">{people.error}</p>}

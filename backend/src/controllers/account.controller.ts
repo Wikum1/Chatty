@@ -5,13 +5,15 @@ import { prisma } from "../prisma.js";
 import { entityId, pathId } from "../utils/request-input.js";
 import { messageInclude, presentMessage, visibleMessages } from "../services/message.service.js";
 import { emitToUser, publishPresence } from "../socket/realtime.js";
+import { lockActiveUsers } from "../services/chat-access.js";
 
 const preferences = {
   browserNotifications: true,
   notificationSounds: true,
   showOnline: true,
   showLastSeen: true,
-  discoverable: true
+  discoverable: true,
+  saveEditHistory: true
 } as const;
 
 const preferencesInput = z.object({
@@ -19,14 +21,20 @@ const preferencesInput = z.object({
   notificationSounds: z.boolean().optional(),
   showOnline: z.boolean().optional(),
   showLastSeen: z.boolean().optional(),
-  discoverable: z.boolean().optional()
+  discoverable: z.boolean().optional(),
+  saveEditHistory: z.boolean().optional()
 }).strict();
 
 export async function accountPreferences(req: Request, res: Response) {
   const id = req.user!.userId;
   if (req.method === "GET") return res.json(await prisma.user.findUniqueOrThrow({ where: { id }, select: preferences }));
   const changes = preferencesInput.parse(req.body);
-  const value = await prisma.user.update({ where: { id }, data: changes, select: preferences });
+  const value = await prisma.$transaction(async (tx) => {
+    await lockActiveUsers(tx, [id]);
+    const value = await tx.user.update({ where: { id }, data: changes, select: preferences });
+    if (changes.saveEditHistory === false) await tx.messageRevision.deleteMany({ where: { senderId: id } });
+    return value;
+  });
   if (changes.showOnline !== undefined || changes.showLastSeen !== undefined) await publishPresence(id);
   emitToUser(id, "account_preferences", value);
   return res.json(value);

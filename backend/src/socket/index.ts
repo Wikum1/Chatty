@@ -3,7 +3,7 @@ import { Server } from "socket.io";
 import { z } from "zod";
 import { config } from "../config.js";
 import { prisma } from "../prisma.js";
-import { ensureChatMember, withChatLock } from "../services/chat-access.js";
+import { ensureChatMember, ensurePublisher, withChatLock } from "../services/chat-access.js";
 import { createMessage, deleteMessageForEveryone, editMessage } from "../services/message.service.js";
 import { recordReceipts } from "../services/message-receipts.service.js";
 import { ApiError, asApiError } from "../utils/api-error.js";
@@ -108,7 +108,10 @@ export function initSocket(server: HttpServer, callingTimeouts?: CallingTimeouts
 
     for (const event of ["typing", "stop_typing"]) {
       onEvent(event, chatInput, async ({ chatId }) => {
-        await publishChat(chatId, [{ event, payload: { chatId, userId } }],
+        await publishChat(chatId, async (tx) => {
+          if (event === "typing") await ensurePublisher(tx, chatId, userId);
+          return [{ event, payload: { chatId, userId } }];
+        },
           { actorId: userId, excludeActor: true, subscribedOnly: true, strict: true });
       });
     }
