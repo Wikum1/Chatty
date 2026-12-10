@@ -9,6 +9,8 @@ import { useSocket } from "@/contexts/SocketContext";
 import { useToast } from "@/contexts/ToastContext";
 import { apiFetch, uploadChatFile } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
+import { useTheme } from "@/contexts/ThemeContext";
+import { NotificationSoundSettings } from "./NotificationSoundSettings";
 import { AccountSecurity } from "./AccountSecurity";
 import { getChatDisplay } from "@/lib/chat";
 import type { AccountPreferences, Chat, Message, User } from "@/lib/types";
@@ -116,6 +118,7 @@ export function AccountSettings({ preferences, onSave, onClose }: {
   onClose: () => void;
 }) {
   const { user, setUser } = useAuth();
+  const { t } = useTheme();
   const [tab, setTab] = useState<"preferences" | "blocked" | "sessions" | "security">("preferences");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -155,47 +158,48 @@ export function AccountSettings({ preferences, onSave, onClose }: {
     });
   }
 
-  return <Dialog title="Account settings" onClose={onClose}>
-    <div className="feature-tabs" role="group" aria-label="Account settings sections">
+  return <Dialog title={t("Account settings")} onClose={onClose}>
+    <div className="feature-tabs" role="group" aria-label={t("Account settings sections")}>
       {(["preferences", "blocked", "sessions", "security"] as const).map((view) => <button key={view} type="button" aria-pressed={tab === view}
         className="btn-secondary" onClick={() => { setTab(view); setData({}); setTarget(null); setError(""); }} disabled={busy}>
-        {{ preferences: "Notifications and privacy", blocked: "Blocked users", sessions: "Sessions", security: "Security" }[view]}
+        {t(({ preferences: "Notifications and privacy", blocked: "Blocked users", sessions: "Sessions", security: "Security" } as const)[view])}
       </button>)}
     </div>
     {tab === "security" && <AccountSecurity />}
     {tab === "preferences" && (preferences ? <div className="dialog-fields">
-      <div className="feature-entry"><strong>Email verification</strong>
-        <p className="muted text-sm">{user?.emailVerifiedAt ? "Your email is verified." : "Verify your email to enable password recovery."}</p>
+      <div className="feature-entry"><strong>{t("Email verification")}</strong>
+        <p className="muted text-sm">{t(user?.emailVerifiedAt ? "Your email is verified." : "Verify your email to enable password recovery.")}</p>
         {!user?.emailVerifiedAt && <div className="dialog-actions">
           <button type="button" className="btn-secondary" disabled={busy} onClick={() => void execute(async () => {
             await apiFetch("/auth/email/request", { method: "POST", signal: AbortSignal.timeout(12000) });
             notify("Check your inbox for the verification link", "success");
-          })}>Send verification email</button>
+          })}>{t("Send verification email")}</button>
           <button type="button" className="btn-secondary" disabled={busy} onClick={() => void execute(async () => {
             const latest = await apiFetch<{ user: User }>("/auth/me", { signal: AbortSignal.timeout(12000) });
             setUser(latest.user);
             if (!latest.user.emailVerifiedAt) notify("Open the verification link in your inbox first.");
-          })}>Check status</button>
+          })}>{t("Check status")}</button>
         </div>}
       </div>
-      <div className="feature-entry"><strong>Notifications</strong>
+      <div className="feature-entry"><strong>{t("Notifications")}</strong>
         <label className="setting-check"><input type="checkbox" checked={preferences.browserNotifications} disabled={busy}
-          onChange={(event) => toggle("browserNotifications", event.target.checked)} /> Browser notifications</label>
+          onChange={(event) => toggle("browserNotifications", event.target.checked)} /> {t("Browser notifications")}</label>
         <label className="setting-check"><input type="checkbox" checked={preferences.notificationSounds} disabled={busy}
-          onChange={(event) => toggle("notificationSounds", event.target.checked)} /> Notification sounds</label>
-        <p className="muted text-sm">Alerts work while Chatty is open.</p>
+          onChange={(event) => toggle("notificationSounds", event.target.checked)} /> {t("Notification sounds")}</label>
+        {user && <NotificationSoundSettings userId={user.id} key={user.id} />}
+        <p className="muted text-sm">{t("Alerts work while Chatty is open.")}</p>
       </div>
-      <div className="feature-entry"><strong>Presence privacy</strong>
+      <div className="feature-entry"><strong>{t("Presence privacy")}</strong>
         <label className="setting-check"><input type="checkbox" checked={preferences.discoverable} disabled={busy}
-          onChange={(event) => toggle("discoverable", event.target.checked)} /> Include my profile in people search</label>
+          onChange={(event) => toggle("discoverable", event.target.checked)} /> {t("Include my profile in people search")}</label>
         <label className="setting-check"><input type="checkbox" checked={preferences.showOnline} disabled={busy}
-          onChange={(event) => toggle("showOnline", event.target.checked)} /> Show when I’m online</label>
+          onChange={(event) => toggle("showOnline", event.target.checked)} /> {t("Show when I’m online")}</label>
         <label className="setting-check"><input type="checkbox" checked={preferences.showLastSeen} disabled={busy}
-          onChange={(event) => toggle("showLastSeen", event.target.checked)} /> Share my last seen time</label>
+          onChange={(event) => toggle("showLastSeen", event.target.checked)} /> {t("Share my last seen time")}</label>
       </div>
-      <div className="feature-entry"><strong>Message history</strong>
+      <div className="feature-entry"><strong>{t("Message history")}</strong>
         <label className="setting-check"><input type="checkbox" checked={preferences.saveEditHistory} disabled={busy}
-          onChange={(event) => toggle("saveEditHistory", event.target.checked)} /> Save my message edit history</label>
+          onChange={(event) => toggle("saveEditHistory", event.target.checked)} /> {t("Save my message edit history")}</label>
         <p className="muted text-sm">Only you can see your previous versions. Chatty keeps up to 20 per message for 30 days and clears them when you turn this off.</p>
       </div>
     </div> : <p className="sidebar-note">Waiting for account preferences.</p>)}

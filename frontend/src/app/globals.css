@@ -75,7 +75,21 @@
   --dot: #acb4f423;
 }
 
+:root[data-appearance="amoled"] {
+  --page: #000;
+  --surface: #060608;
+  --panel: #0c0c10;
+  --raised: #15151c;
+  --well: #09090d;
+  --hover: #1c1c25;
+  --line: #2a2a36;
+  --shadow: 0 18px 48px #000a;
+  --pop-shadow: 0 14px 35px #000c;
+}
+
 html, body { min-height: 100%; }
+html[lang="si"] body { font-family: "Noto Sans Sinhala", "Nirmala UI", "Iskoola Pota", system-ui, sans-serif; }
+html[lang="ta"] body { font-family: "Noto Sans Tamil", "Nirmala UI", "Latha", system-ui, sans-serif; }
 body {
   margin: 0;
   color: var(--text);
@@ -278,11 +292,17 @@ button:disabled { cursor: not-allowed; }
 .profile-summary { background: var(--well); border: 1px solid var(--line); border-radius: 13px; padding: 12px; margin: 0 0 16px; }
 .profile-summary strong { font-size: 1rem; }
 .profile-actions { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
-.theme-options { display: flex; gap: 8px; font-size: .875rem; }
+.theme-options { display: flex; flex-wrap: wrap; gap: 8px; font-size: .875rem; }
 .theme-options legend { font-weight: 650; margin-bottom: 5px; }
 .theme-options label { display: flex; align-items: center; gap: 6px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 9px; cursor: pointer; }
 .theme-options label:has(:checked) { border-color: var(--accent); background: var(--accent-bg); }
 .theme-options input { accent-color: var(--primary); }
+.appearance-pref { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: end; }
+.appearance-pref .form-input[type="color"] { min-width: 58px; padding: 5px; }
+.auth-actions { display: flex; align-items: center; gap: 8px; }
+.auth-actions .form-input { width: auto; min-height: 38px; padding: 4px 7px; }
+.rail-link > span:not(.notification-dot) { overflow-wrap: anywhere; text-align: center; }
+.media-load { display: flex; align-items: center; justify-content: start; gap: 8px; margin-block: 4px; }
 .member-picker, .member-list { max-height: 195px; overflow: auto; overscroll-behavior: contain; border: 1px solid var(--line); border-radius: 11px; }
 .member-row { padding: 7px 8px; }
 .member-row + .member-row { border-top: 1px solid var(--line); }
@@ -340,6 +360,7 @@ button:disabled { cursor: not-allowed; }
   position: absolute; z-index: 9; width: min(242px, calc(100vw - 22px)); max-height: min(56dvh, 410px);
   overflow: auto; overscroll-behavior: contain; padding: 5px; border: 1px solid var(--line);
   background: var(--panel); box-shadow: var(--pop-shadow); border-radius: 13px; animation: enter .15s ease-out;
+  max-height: min(60dvh, 480px); overflow-y: auto;
 }
 .chat-more .floating-menu { right: 0; top: calc(100% + 6px); }
 .floating-menu > button { width: 100%; min-height: 42px; border-radius: 8px; display: flex; align-items: center; gap: 9px;
@@ -572,6 +593,13 @@ audio.message-media { width: clamp(180px, 32vw, 365px); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  .message-row .media-load { transition: border-color .17s ease, background-color .17s ease; }
+  .conversation-row { transition: background-color .16s ease, border-color .16s ease; }
+}
+
+[data-low-data] :is(.chat-wallpaper, .auth-visual, .empty-orbit) { animation: none; box-shadow: none; }
 
 .ai-text-preview, .ai-turn > div { white-space: pre-wrap; overflow-wrap: anywhere; border-radius: 12px; padding: 10px 12px; }
 .ai-text-preview { background: var(--well); border: 1px solid var(--line); max-height: 200px; overflow: auto; font-weight: 400; }

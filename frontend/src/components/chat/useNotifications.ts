@@ -2,14 +2,17 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { Socket } from "socket.io-client";
+import { useTheme } from "@/contexts/ThemeContext";
 import { apiFetch } from "@/lib/api";
+import { playNotificationSound, readNotificationSound } from "@/lib/notification-sound";
 import type { AccountPreferences, Chat, Message } from "@/lib/types";
 
 export function useNotifications(userId: number | undefined, socket: Socket | null, chats: Chat[], selectedChatId?: number) {
+  const { t } = useTheme();
   const [preferences, setPreferences] = useState<AccountPreferences | null>(null);
   const [unread, setUnread] = useState(0);
-  const latest = useRef({ selectedChatId, chats, preferences });
-  latest.current = { selectedChatId, chats, preferences };
+  const latest = useRef({ selectedChatId, chats, preferences, t });
+  latest.current = { selectedChatId, chats, preferences, t };
   const audio = useRef<AudioContext | null>(null);
 
   useEffect(() => {
@@ -50,7 +53,7 @@ export function useNotifications(userId: number | undefined, socket: Socket | nu
       heard.add(message.id);
       if (heard.size > 300) heard.delete(heard.values().next().value!);
       queue();
-      const { chats, preferences, selectedChatId } = latest.current;
+      const { chats, preferences, selectedChatId, t } = latest.current;
       const membership = chats.find((item) => item.id === message.chatId)?.members.find((member) => member.userId === userId);
       if (!membership || membership.isMuted || !preferences ||
         (document.visibilityState === "visible" && document.hasFocus() && selectedChatId === message.chatId)) return;
@@ -58,21 +61,15 @@ export function useNotifications(userId: number | undefined, socket: Socket | nu
       if (preferences.browserNotifications && typeof Notification !== "undefined" &&
         Notification.permission === "granted" && (document.hidden || !document.hasFocus())) {
         try {
-          const body = message.mentions?.some((mention) => mention.userId === userId) ? "You were mentioned in a group" : "You received a message";
+          const body = t(message.mentions?.some((mention) => mention.userId === userId) ? "You were mentioned in a group" : "You received a message");
           const notice = new Notification("Chatty", { body, tag, silent: true });
           notice.onclick = () => { window.focus(); notice.close(); };
         } catch {}
       }
       const context = audio.current;
       if (preferences.notificationSounds && context?.state === "running") {
-        const oscillator = context.createOscillator();
-        const gain = context.createGain();
-        oscillator.frequency.setValueAtTime(660, context.currentTime);
-        gain.gain.setValueAtTime(0.09, context.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.001, context.currentTime + .26);
-        oscillator.connect(gain).connect(context.destination);
-        oscillator.start();
-        oscillator.stop(context.currentTime + .27);
+        void playNotificationSound(context, readNotificationSound(userId), controller.signal).catch(() =>
+          playNotificationSound(context, { choice: "default" }, controller.signal).catch(() => {}));
       }
     };
     load();

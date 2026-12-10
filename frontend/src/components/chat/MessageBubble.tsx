@@ -1,6 +1,7 @@
 import { format } from "date-fns";
 import { useEffect, useMemo, useState } from "react";
 import { useAuth } from "@/contexts/AuthContext";
+import { useTheme } from "@/contexts/ThemeContext";
 import { Dialog } from "@/components/common/Dialog";
 import {
   BarChart3,
@@ -198,7 +199,9 @@ export function MessageBubble({
   const structured = useMemo(() => parseStructuredContent(message.content), [message.content]);
   const status = isMine ? receiptStatus(message, members) : undefined;
   const { mediaReady } = useAuth();
+  const { lowData, t, language } = useTheme();
   const [failedAttachment, setFailedAttachment] = useState<string | null>(null);
+  const [revealedAttachment, setRevealedAttachment] = useState<string | null>(null);
   const [action, setAction] = useState<"actions" | "edit" | "history" | "delete" | "react" | "reply" | "translate" | "transcribe" | "ai-file" | null>(null);
   const [expired, setExpired] = useState<string | null>(null);
   const aiFileTask = message.type === "IMAGE" && ["image/jpeg", "image/png", "image/webp"].includes(message.attachment?.mimeType ?? "") ? "image"
@@ -231,6 +234,8 @@ export function MessageBubble({
   const attachmentSize = message.attachment?.size ?? attachmentKind?.size;
   const video = message.attachment ? message.attachment.mimeType.startsWith("video/") : attachmentKind?.kind === "video";
   const visibleAttachment = mediaReady && attachmentUrl && failedAttachment !== attachmentUrl ? attachmentUrl : null;
+  const deferredMedia = lowData && !!visibleAttachment && revealedAttachment !== visibleAttachment &&
+    (message.type === "IMAGE" || message.type === "AUDIO" || video);
   const optionCount = structured?.kind === "poll" ? structured.options.length : 0;
   const { pollVotes, myPollVote, groupedReactions, pollCounts } = useMemo(() => {
     const reactions = message.reactions || [];
@@ -266,34 +271,37 @@ export function MessageBubble({
     <div className="message-row" data-mine={isMine}>
       <div className="message-unit">
         {!gone && <button type="button" className="icon-button message-actions"
-          onClick={() => setAction("actions")} aria-label="Message actions" title="Message actions">
+          onClick={() => setAction("actions")} aria-label={t("Message actions")} title={t("Message actions")}>
           <MoreHorizontal size={18} />
         </button>}
         <div className="message-card">
           {!isMine && group && <p className="message-sender">{message.sender.name}</p>}
           {gone ? (
-            <p className="text-sm italic opacity-70">{message.expiresAt ? "This message has expired" : "This message was deleted"}</p>
+            <p className="text-sm italic opacity-70">{t(message.expiresAt ? "This message has expired" : "This message was deleted")}</p>
           ) : (
             <>
-              {message.forwarded && <p className="message-forwarded"><Forward size={13} />Forwarded</p>}
+              {message.forwarded && <p className="message-forwarded"><Forward size={13} />{t("Forwarded")}</p>}
               {attachmentUrl && !visibleAttachment && (
-                <p className="mb-2 text-sm opacity-80">{mediaReady ? "Attachment unavailable" : "Connecting to attachments…"}</p>
+                <p className="mb-2 text-sm opacity-80">{t(mediaReady ? "Attachment unavailable" : "Connecting to attachments…")}</p>
               )}
+              {deferredMedia && <button type="button" className="btn-secondary media-load" onClick={() => setRevealedAttachment(visibleAttachment)}>
+                {t("Load media")}{attachmentSize ? " · " + new Intl.NumberFormat(language, { maximumFractionDigits: 1 }).format(attachmentSize / 1024) + " KiB" : ""}
+              </button>}
 
-              {message.type === "IMAGE" && visibleAttachment && (
+              {message.type === "IMAGE" && visibleAttachment && !deferredMedia && (
                 <img src={visibleAttachment}
-                  alt={structured?.kind === "image-sticker" ? structured.label : message.attachment?.fileName || "Shared photo"}
+                  alt={structured?.kind === "image-sticker" ? structured.label : message.attachment?.fileName || t("Shared photo")}
                   className={structured?.kind === "image-sticker" ? "message-media sticker-image" : "message-media"}
-                  loading="lazy" onError={() => setFailedAttachment(visibleAttachment)} />
+                  loading="lazy" decoding="async" onError={() => setFailedAttachment(visibleAttachment)} />
               )}
 
-              {message.type === "AUDIO" && visibleAttachment && (
-                <audio src={visibleAttachment} controls preload="metadata" className="message-media" aria-label={message.attachment?.fileName || "Shared audio"}
+              {message.type === "AUDIO" && visibleAttachment && !deferredMedia && (
+                <audio src={visibleAttachment} controls preload={lowData ? "none" : "metadata"} className="message-media" aria-label={message.attachment?.fileName || t("Shared audio")}
                   onError={() => setFailedAttachment(visibleAttachment)} />
               )}
 
-              {message.type === "FILE" && visibleAttachment && video && (
-                <video src={visibleAttachment} controls preload="metadata" playsInline className="message-media" aria-label={attachmentName}
+              {message.type === "FILE" && visibleAttachment && video && !deferredMedia && (
+                <video src={visibleAttachment} controls preload={lowData ? "none" : "metadata"} playsInline className="message-media" aria-label={attachmentName}
                   onError={() => setFailedAttachment(visibleAttachment)} />
               )}
 

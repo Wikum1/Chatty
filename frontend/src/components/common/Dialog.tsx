@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
+import { useTheme } from "@/contexts/ThemeContext";
 
 export function Dialog({ title, onClose, children, description, closeButton = true }: {
   title: string;
@@ -12,6 +13,7 @@ export function Dialog({ title, onClose, children, description, closeButton = tr
 }) {
   const element = useRef<HTMLDialogElement>(null);
   const id = useId();
+  const { t } = useTheme();
   useEffect(() => {
     const dialog = element.current;
     if (!dialog) return;
@@ -33,7 +35,7 @@ export function Dialog({ title, onClose, children, description, closeButton = tr
             <h2 id={id} className="ui-dialog-title">{title}</h2>
             {description && <p id={`${id}-description`} className="muted mt-1 text-sm">{description}</p>}
           </div>
-          {closeButton && <button type="button" className="icon-button" aria-label="Close dialog" onClick={onClose}><X size={19} /></button>}
+          {closeButton && <button type="button" className="icon-button" aria-label={t("Close dialog")} onClick={onClose}><X size={19} /></button>}
         </header>
         {children}
       </div>

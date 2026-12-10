@@ -5,7 +5,8 @@ import { Check, LogOut, Plus, Settings2, UserMinus, X } from "lucide-react";
 import { Avatar } from "@/components/common/Avatar";
 import { Dialog } from "@/components/common/Dialog";
 import { ListSkeleton } from "@/components/common/Feedback";
-import { useTheme } from "@/contexts/ThemeContext";
+import { InterfaceLanguageSelect, useTheme } from "@/contexts/ThemeContext";
+import { defaultAccent } from "@/lib/appearance";
 import { apiFetch, uploadChatFile } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
 import { getChatDisplay } from "@/lib/chat";
@@ -102,7 +103,7 @@ export function ProfileDialog({ user, onClose, onSave, onLogout, onAccountSettin
   onAccountSettings: () => void;
   onBackups: () => void;
 }) {
-  const { theme, setTheme } = useTheme();
+  const { theme, setTheme, accent, setAccent, lowData, setLowData, t } = useTheme();
   const { setUser, mediaReady } = useAuth();
   const [sharing, setSharing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -148,44 +149,55 @@ export function ProfileDialog({ user, onClose, onSave, onLogout, onAccountSettin
     finally { setBusy(false); }
   }
 
-  return <Dialog title="Profile and settings" onClose={() => { if (!busy) onClose(); }}>
-    {mediaReady && user.coverUrl && <img src={user.coverUrl} className="profile-cover" alt="Your profile cover" />}
+  return <Dialog title={t("Profile and settings")} onClose={() => { if (!busy) onClose(); }}>
+    {!lowData && mediaReady && user.coverUrl && <img src={user.coverUrl} className="profile-cover" alt={t("Your profile cover")} decoding="async" />}
     <div className="profile-summary"><Avatar name={user.name} image={user.avatarUrl} size="lg" />
       <div><strong>{user.name}</strong><span className="muted">{user.email}</span></div>
     </div>
     <div className="feature-actions">
-      <label className="field-label">Profile cover<input type="file" accept="image/*" className="form-input" disabled={busy} onChange={(event) => {
+      <label className="field-label">{t("Profile cover")}<input type="file" accept="image/*" className="form-input" disabled={busy} onChange={(event) => {
         const file = event.target.files?.[0];
         if (file) void updateCover(file);
         event.target.value = "";
       }} /></label>
-      {user.coverUrl && <button type="button" className="btn-secondary" disabled={busy} onClick={() => void updateCover()}>Remove cover</button>}
+      {user.coverUrl && <button type="button" className="btn-secondary" disabled={busy} onClick={() => void updateCover()}>{t("Remove cover")}</button>}
     </div>
     <form className="dialog-fields" onSubmit={submit} aria-busy={busy}>
-      <label className="field-label">Display name<input className="form-input" name="name" defaultValue={user.name} minLength={2} maxLength={191} required /></label>
-      <label className="field-label">Username<input className="form-input" name="username" defaultValue={user.username ?? ""}
+      <label className="field-label">{t("Display name")}<input className="form-input" name="name" defaultValue={user.name} minLength={2} maxLength={191} required /></label>
+      <label className="field-label">{t("Username")}<input className="form-input" name="username" defaultValue={user.username ?? ""}
         pattern="[A-Za-z][A-Za-z0-9_]{2,23}" maxLength={24} autoCapitalize="none" autoComplete="off" spellCheck={false} /></label>
-      <label className="field-label">Biography<textarea className="form-input" name="about" rows={2} maxLength={160} defaultValue={user.about ?? ""} /></label>
-      <label className="field-label">Avatar image URL<input className="form-input" type="url" name="avatarUrl" defaultValue={user.avatarUrl ?? ""} placeholder="https://…" /></label>
+      <label className="field-label">{t("Biography")}<textarea className="form-input" name="about" rows={2} maxLength={160} defaultValue={user.about ?? ""} /></label>
+      <label className="field-label">{t("Avatar image URL")}<input className="form-input" type="url" name="avatarUrl" defaultValue={user.avatarUrl ?? ""} placeholder="https://…" /></label>
+      <InterfaceLanguageSelect />
       <fieldset className="theme-options">
-        <legend>Appearance</legend>
-        {(["light", "dark"] as const).map((option) => <label key={option}>
+        <legend>{t("Appearance")}</legend>
+        {(["light", "dark", "amoled"] as const).map((option) => <label key={option}>
           <input type="radio" name="appearance" checked={theme === option} onChange={() => setTheme(option)} />
-          {option === "dark" ? "Dark" : "Light"}
+          {option === "amoled" ? "AMOLED" : t(option === "dark" ? "Dark" : "Light")}
         </label>)}
       </fieldset>
+      <div className="appearance-pref">
+        <label className="field-label">{t("Accent color")}<input type="color" className="form-input" value={accent ?? defaultAccent}
+          onChange={(event) => setAccent(event.target.value)} /></label>
+        <button type="button" className="btn-secondary" disabled={!accent} onClick={() => setAccent(null)}>{t("Reset color")}</button>
+      </div>
+      <label className="setting-check">
+        <input type="checkbox" checked={lowData} aria-describedby="low-data-hint" onChange={(event) => setLowData(event.target.checked)} />
+        {t("Low-data mode")}
+      </label>
+      <p className="muted text-sm" id="low-data-hint">{t("Load media only when you choose")}</p>
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="profile-actions">
-        <button type="button" className="btn-secondary danger-text" disabled={busy} onClick={() => void action(onLogout)}><LogOut size={16} /> Sign out</button>
-        <button type="submit" className="btn-primary" disabled={busy}>{busy ? "Working…" : "Save profile"}</button>
+        <button type="button" className="btn-secondary danger-text" disabled={busy} onClick={() => void action(onLogout)}><LogOut size={16} /> {t("Sign out")}</button>
+        <button type="submit" className="btn-primary" disabled={busy}>{t(busy ? "Working…" : "Save profile")}</button>
       </div>
     </form>
     <button type="button" className="btn-secondary mt-3" onClick={onAccountSettings} disabled={busy}>
-      <Settings2 size={17} /> Account settings
+      <Settings2 size={17} /> {t("Account settings")}
     </button>
-    <button type="button" className="btn-secondary mt-3" onClick={onBackups} disabled={busy}>Chat backups</button>
+    <button type="button" className="btn-secondary mt-3" onClick={onBackups} disabled={busy}>{t("Chat backups")}</button>
     {user.username && <button type="button" className="btn-secondary mt-3" aria-expanded={sharing}
-      onClick={() => setSharing((value) => !value)}>{sharing ? "Hide contact card" : "Share contact"}</button>}
+      onClick={() => setSharing((value) => !value)}>{t(sharing ? "Hide contact card" : "Share contact")}</button>}
     {sharing && user.username && <ContactCard user={{ ...user, username: user.username }} />}
   </Dialog>;
 }

@@ -44,6 +44,7 @@ import {
 import { Avatar } from "@/components/common/Avatar";
 import { Dialog } from "@/components/common/Dialog";
 import { EmptyState } from "@/components/common/Feedback";
+import { useTheme } from "@/contexts/ThemeContext";
 import type { UploadKind } from "@/lib/api";
 import { getChatDisplay } from "@/lib/chat";
 import { emojiCategories, stickerPacks } from "@/lib/emojiData";
@@ -257,6 +258,7 @@ export function ChatWindow({
   const optimizePicker = useRef(false);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const audioInputRef = useRef<HTMLInputElement | null>(null);
+  const { t, language, lowData } = useTheme();
   const chatId = selectedChat?.id;
   const [translationSetup, setTranslationSetup] = useState<TranslationSetup | null>(null);
   const [translationDialog, setTranslationDialog] = useState<number>();
@@ -427,16 +429,16 @@ export function ChatWindow({
   }, [moreOpen, attachMenuOpen]);
 
   if (!selectedChat) {
-    return <section className="chat-window workspace-empty" aria-label="Conversation">
+    return <section className="chat-window workspace-empty" aria-label={t("Conversation")}>
       <div className="workspace-empty-card">
         <div className="empty-orbit" aria-hidden="true"><MessageCircle size={37} strokeWidth={1.6} /></div>
-        <h2>Open a conversation</h2>
-        <p className="muted">Pick a chat or search for someone to start messaging.</p>
+        <h2>{t("Open a conversation")}</h2>
+        <p className="muted">{t("Pick a chat or search for someone to start messaging.")}</p>
       </div>
     </section>;
   }
 
-  const display = getChatDisplay(selectedChat, currentUser.id);
+  const display = getChatDisplay(selectedChat, currentUser.id, language);
   const activeAi = advancedAi?.chatId === selectedChat.id ? advancedAi : null;
   const selectedAiMessages = tools.selecting ? chooseAiText(tools.selected) : [];
   const staleAi = activeAi?.messages.some((snapshot) => {
@@ -631,61 +633,61 @@ export function ChatWindow({
 
   const attachmentOptions = [
     {
-      label: "Document",
+      label: t("Document"),
       icon: FileText,
       color: "text-violet-500",
       onClick: () => documentInputRef.current?.click(),
     },
     {
-      label: "Photos & videos",
+      label: t("Photos & videos"),
       icon: ImageIcon,
       color: "text-sky-500",
       onClick: () => { optimizePicker.current = false; mediaInputRef.current?.click(); },
     },
     {
-      label: "Optimize photos & videos",
+      label: t("Optimize photos & videos"),
       icon: CloudUpload,
       color: "text-sky-500",
       onClick: () => { optimizePicker.current = true; mediaInputRef.current?.click(); },
     },
     {
-      label: "GIF from device",
+      label: t("GIF from device"),
       icon: ImageIcon,
       color: "text-pink-500",
       onClick: () => gifInputRef.current?.click(),
     },
     {
-      label: "Camera",
+      label: t("Camera"),
       icon: Camera,
       color: "text-pink-500",
       onClick: () => cameraInputRef.current?.click(),
     },
     {
-      label: "Audio",
+      label: t("Audio"),
       icon: Headphones,
       color: "text-orange-500",
       onClick: () => audioInputRef.current?.click(),
     },
     {
-      label: "Contact",
+      label: t("Contact"),
       icon: UserIcon,
       color: "text-cyan-500",
       onClick: () => setToolPanel("contact"),
     },
     {
-      label: "Poll",
+      label: t("Poll"),
       icon: BarChart3,
       color: "text-yellow-500",
       onClick: () => setToolPanel("poll"),
     },
     {
-      label: "Event",
+      label: t("Event"),
       icon: CalendarDays,
       color: "text-pink-500",
       onClick: () => setToolPanel("event"),
     },
     {
-      label: "New sticker",
+      label: t("New sticker"),
       icon: SmilePlus,
       color: "text-emerald-500",
       onClick: () => setToolPanel("sticker"),
@@ -693,7 +695,7 @@ export function ChatWindow({
   ];
 
   return (
-    <section className="chat-window" data-bubble={preferences?.bubbleTheme ?? undefined} aria-label={display.title + " conversation"}
+    <section className="chat-window" data-bubble={preferences?.bubbleTheme ?? undefined} aria-label={t("{title} conversation", { title: display.title })}
       onDragEnter={(event) => handleDrag(event, "enter")} onDragOver={(event) => handleDrag(event, "over")}
       onDragLeave={(event) => handleDrag(event, "leave")} onDrop={(event) => handleDrag(event, "drop")}
       onKeyDown={(event) => {
@@ -703,58 +705,58 @@ export function ChatWindow({
         else if (searchOpen) { setMessageQuery(""); setSearchOpen(false); searchTrigger.current?.focus(); }
         else if (tools.selecting) tools.clear();
       }}>
-      {preferences?.wallpaperUrl && <div className="chat-wallpaper-container">
-        <img className="chat-wallpaper" src={preferences.wallpaperUrl} alt="" referrerPolicy="no-referrer" />
+      {!lowData && preferences?.wallpaperUrl && <div className="chat-wallpaper-container">
+        <img className="chat-wallpaper" src={preferences.wallpaperUrl} alt="" referrerPolicy="no-referrer" decoding="async" />
       </div>}
       <header className="chat-header">
-        <button type="button" onClick={onBackToChats} className="icon-button chat-back" aria-label="Back to chats" title="Back to chats"><ArrowLeft size={19} /></button>
-        <button type="button" className="chat-identity" onClick={onOpenDetails} aria-label={channel ? "Channel info" : selectedChat.type === "GROUP" ? "Group info" : "Contact info"}>
-          <Avatar name={display.title} image={display.image} online={display.subtitle === "Online"} />
+        <button type="button" onClick={onBackToChats} className="icon-button chat-back" aria-label={t("Back to chats")} title={t("Back to chats")}><ArrowLeft size={19} /></button>
+        <button type="button" className="chat-identity" onClick={onOpenDetails} aria-label={t(channel ? "Channel info" : selectedChat.type === "GROUP" ? "Group info" : "Contact info")}>
+          <Avatar name={display.title} image={display.image} online={display.online} />
           <span>
             <span className="chat-title">{display.title}</span>
-            <span className="chat-subtitle" data-online={display.subtitle === "Online" || !!typingText}>{typingText || display.subtitle}</span>
+            <span className="chat-subtitle" data-online={display.online || !!typingText}>{typingText || display.subtitle}</span>
           </span>
         </button>
         <div className="chat-actions">
           {selectedChat.type === "DIRECT" && <>
             <button type="button" onClick={() => onStartCall("voice")} disabled={callBusy}
-              className="icon-button" aria-label="Voice call" title="Voice call"><Phone size={18} /></button>
+              className="icon-button" aria-label={t("Voice call")} title={t("Voice call")}><Phone size={18} /></button>
             <button type="button" onClick={() => onStartCall("video")} disabled={callBusy}
-              className="icon-button" aria-label="Video call" title="Video call"><Video size={19} /></button>
+              className="icon-button" aria-label={t("Video call")} title={t("Video call")}><Video size={19} /></button>
           </>}
           {selectedChat.type === "GROUP" && !channel && <button type="button" onClick={onStartGroupCall} disabled={callBusy}
-            className="icon-button" aria-label="Group call" title="Group call"><Phone size={18} /></button>}
+            className="icon-button" aria-label={t("Group call")} title={t("Group call")}><Phone size={18} /></button>}
           <button type="button" ref={searchTrigger} onClick={() => setSearchOpen((value) => !value)}
-            className="icon-button" aria-label="Search messages" title="Search messages" aria-expanded={searchOpen}><Search size={19} /></button>
+            className="icon-button" aria-label={t("Search messages")} title={t("Search messages")} aria-expanded={searchOpen}><Search size={19} /></button>
           <div className="chat-more" data-chat-popover>
             <button type="button" ref={moreTrigger} onClick={() => { setMoreOpen((value) => !value); setAttachMenuOpen(false); }}
-              className="icon-button" aria-label="Conversation actions" title="Conversation actions" aria-expanded={moreOpen}><MoreVertical size={20} /></button>
+              className="icon-button" aria-label={t("Conversation actions")} title={t("Conversation actions")} aria-expanded={moreOpen}><MoreVertical size={20} /></button>
             {moreOpen && <div className="floating-menu">
               <button type="button" onClick={() => { setMoreOpen(false); moreTrigger.current?.focus(); onOpenDetails(); }}>
-                <Info size={17} /> {channel ? "Channel info" : selectedChat.type === "GROUP" ? "Group info" : "Contact info"}
+                <Info size={17} /> {t(channel ? "Channel info" : selectedChat.type === "GROUP" ? "Group info" : "Contact info")}
               </button>
               <button type="button" onClick={() => { setMoreOpen(false); moreTrigger.current?.focus(); onOpenPins(); }}>
-                <Pin size={17} /> Pinned messages
+                <Pin size={17} /> {t("Pinned messages")}
               </button>
               {canPost && <button type="button" onClick={() => { setMoreOpen(false); moreTrigger.current?.focus(); setScheduling(true); }}>
-                <CalendarClock size={17} /> Scheduled messages
+                <CalendarClock size={17} /> {t("Scheduled messages")}
               </button>}
               <button type="button" onClick={() => { setMoreOpen(false); moreTrigger.current?.focus(); onOpenBackups(); }}>
-                <CloudUpload size={17} /> Chat backups
+                <CloudUpload size={17} /> {t("Chat backups")}
               </button>
               <button type="button" onClick={() => { setMoreOpen(false); moreTrigger.current?.focus(); setTranslationDialog(selectedChat.id); }}>
-                <Languages size={17} /> Live translation{liveTranslation.active ? " on" : ""}
+                <Languages size={17} /> {t(liveTranslation.active ? "Live translation on" : "Live translation")}
               </button>
               {selectedChat.type === "GROUP" && !channel && selectedChat.members.length >= 2 && selectedChat.members.length <= 20 &&
                 <button type="button" onClick={() => {
                   setMoreOpen(false); moreTrigger.current?.focus(); setMeetingDialog({ chatId: selectedChat.id });
-                }}><ListTodo size={17} /> Meeting summaries</button>}
+                }}><ListTodo size={17} /> {t("Meeting summaries")}</button>}
               <button type="button" onClick={() => { setMoreOpen(false); moreTrigger.current?.focus(); tools.start(); }}>
-                <CheckSquare size={17} /> Select messages
+                <CheckSquare size={17} /> {t("Select messages")}
               </button>
               <button type="button" disabled={!messages.some(canShareText)} onClick={() => {
                 setMoreOpen(false); moreTrigger.current?.focus(); openAi("summary", messages);
-              }}><ListChecks size={17} /> Summarize recent messages</button>
+              }}><ListChecks size={17} /> {t("Summarize recent messages")}</button>
               <button type="button" role="switch" aria-checked={spamWarnings} onClick={() => {
                 toggleSpamWarnings(); setMoreOpen(false); moreTrigger.current?.focus();
               }}><ShieldAlert size={17} /> Spam warnings {spamWarnings ? "on" : "off"}</button>
@@ -840,11 +842,11 @@ export function ChatWindow({
         <div className="search-field">
           <Search size={16} aria-hidden="true" />
           <input type="search" ref={messageSearchInput} value={messageQuery} maxLength={200} aria-label="Search in this chat"
-            onChange={(event) => setMessageQuery(event.target.value)} placeholder="Search in this chat" />
+            onChange={(event) => setMessageQuery(event.target.value)} placeholder={t("Search in this chat")} />
         </div>
-        <button type="button" className="icon-button" title="Search by meaning" aria-label="Search by meaning"
+        <button type="button" className="icon-button" title={t("Search by meaning")} aria-label={t("Search by meaning")}
           disabled={!messages.some(canShareText)} onClick={() => openAi("search", messages)}><Sparkles size={18} /></button>
-        <button type="button" className="icon-button" aria-label="Close message search" onClick={() => {
+        <button type="button" className="icon-button" aria-label={t("Close message search")} onClick={() => {
           setMessageQuery(""); setSearchOpen(false); searchTrigger.current?.focus();
         }}><X size={18} /></button>
       </div>}
@@ -1129,7 +1131,7 @@ export function ChatWindow({
         if (search.searching) return;
         const container = event.currentTarget;
         sticky.current = container.scrollHeight - container.clientHeight - container.scrollTop < 100;
-      }} className="chat-timeline" aria-label="Message history">
+      }} className="chat-timeline" aria-label={t("Message history")}>
         <div className="chat-messages">
           {(search.searching ? search.hasOlder : hasOlder) && (
             <button type="button" onClick={() => void loadMore()} disabled={paginating}
@@ -1254,16 +1256,16 @@ export function ChatWindow({
           />
 
           <button type="button" onClick={() => { setMiniPanel(null); setToolPanel("emoji"); }}
-            className="icon-button" aria-label="Emoji" title="Emoji"><Smile size={20} /></button>
+            className="icon-button" aria-label={t("Emoji")} title={t("Emoji")}><Smile size={20} /></button>
 
           <div className="composer-attachment" data-chat-popover>
             <button type="button" ref={attachTrigger} disabled={uploading}
               onClick={() => { setAttachMenuOpen((previous) => !previous); setMoreOpen(false); }}
-              className="icon-button" aria-label="Attach" title="Attach" aria-expanded={attachMenuOpen}><Paperclip size={20} /></button>
+              className="icon-button" aria-label={t("Attach")} title={t("Attach")} aria-expanded={attachMenuOpen}><Paperclip size={20} /></button>
             {attachMenuOpen && <div className="floating-menu attachment-menu">
               {selectedChat.type === "GROUP" && <button type="button" onClick={() => {
                 setMiniPanel(null); setAttachMenuOpen(false); setToolPanel("mention");
-              }}><AtSign size={19} /><span>Mention member</span></button>}
+              }}><AtSign size={19} /><span>{t("Mention member")}</span></button>}
               {attachmentOptions.map(({ label, icon: Icon, color, onClick }) => (
                 <button key={label} type="button" onClick={() => {
                   attachTrigger.current?.focus(); setMiniPanel(null); setAttachMenuOpen(false); onClick();
@@ -1272,16 +1274,16 @@ export function ChatWindow({
             </div>}
           </div>
 
-          <textarea ref={composer} rows={1} value={text} aria-label="Message"
+          <textarea ref={composer} rows={1} value={text} aria-label={t("Message")}
             onChange={(event) => onTextChange(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
                 if (!uploading) onSend();
               }
-            }} className="composer-input" placeholder="Type a message" />
+            }} className="composer-input" placeholder={t("Type a message")} />
 
-          {text.trim() && <button type="button" className="icon-button" aria-label="Writing Assistant"
+          {text.trim() && <button type="button" className="icon-button" aria-label={t("Writing Assistant")}
             title={text.length > aiTextLimit ? "Writing Assistant supports drafts up to 4,000 characters" : "Writing Assistant"}
             disabled={text.length > aiTextLimit} onClick={() => setWriting({ chatId: selectedChat.id, source: text })}>
             <Sparkles size={19} />
@@ -1293,7 +1295,7 @@ export function ChatWindow({
               onClick={() => { onSend(); composer.current?.focus(); }}
               disabled={uploading}
               className="btn-primary composer-send"
-              title="Send" aria-label="Send"
+              title={t("Send")} aria-label={t("Send")}
             >
               <Send size={20} />
             </button>
@@ -1303,14 +1305,14 @@ export function ChatWindow({
               disabled={uploading || voice.starting || !!voice.preview}
               type="button"
               className="btn-primary composer-send" data-recording={voice.recording}
-              aria-label={voice.recording ? "Stop recording and preview" : "Record voice message"}
-              title={voice.recording ? "Stop recording and preview" : "Record voice message"}
+              aria-label={t(voice.recording ? "Stop recording and preview" : "Record voice message")}
+              title={t(voice.recording ? "Stop recording and preview" : "Record voice message")}
             >
               <Mic size={20} />
             </button>
           )}
         </div>
-      </footer> : <footer className="chat-footer"><p className="channel-read-only muted">{channel ? "Only channel admins can post." : "Only group admins can post."}</p></footer>}
+      </footer> : <footer className="chat-footer"><p className="channel-read-only muted">{t(channel ? "Only channel admins can post." : "Only group admins can post.")}</p></footer>}
     </section>
   );
 }

@@ -359,6 +359,13 @@ AI is optional. In `backend/.env`, choose `CHATTY_AI_PROVIDER=gemini` or `CHATTY
 
 AI uses the existing schema. The selected provider processes the content you share according to its data policy. With the backend compiled, `npm run test:ai` and `npm run test:advanced-ai` use a disposable `CHATTY_TEST_DATABASE_URL` and mocked provider responses.
 
+## Appearance, language and data use
+
+- Open **Profile and settings** to choose Light, Dark, or AMOLED, set an accent color, or switch the core interface between English, Sinhala, and Tamil. The sign-in and account recovery pages also offer a language selector.
+- **Low-data mode** shows initials for avatars, skips chat wallpaper and profile covers, and waits for **Load media** before showing chat pictures, videos, and audio players. Document links stay available for download.
+- In **Account settings**, choose a notification sound or add a local MP3, WAV, or Ogg file up to 256 KiB. Preview it in the browser. The existing notification sounds switch controls whether incoming messages can play it.
+- Appearance and language are saved in this browser. Sound choices and audio files are saved locally for the active account. Some advanced dialogs and server-generated messages still display in English.
+
 ## Account protection
 
 Apply the three additive account updates in this order after the call history update. Back up the database first, validate against a disposable copy, and check the schema for drift afterward.
