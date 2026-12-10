@@ -6,6 +6,7 @@ import { prisma } from "../prisma.js";
 import { ensureChatMember, ensurePublisher, withChatLock } from "../services/chat-access.js";
 import { createMessage, deleteMessageForEveryone, editMessage } from "../services/message.service.js";
 import { recordReceipts } from "../services/message-receipts.service.js";
+import { assertWritableService } from "../services/service-status.js";
 import { ApiError, asApiError } from "../utils/api-error.js";
 import { assertSessionActive, verifyToken, type JwtPayload } from "../utils/jwt.js";
 import { editMessageInput, receiptInput, sendMessageInput } from "../utils/message-input.js";
@@ -19,6 +20,7 @@ import { groupSignal } from "./group-call-input.js";
 
 const chatInput = z.object({ chatId: entityId });
 const messageInput = z.object({ messageId: entityId });
+const writeEvents = new Set(["send_message", "edit_message", "delete_message_everyone", "call:start", "group-call:start"]);
 export function initSocket(server: HttpServer, callingTimeouts?: CallingTimeouts) {
   const online = new Map<number, Set<string>>();
   const presenceWrites = new Map<number, Promise<void>>();
@@ -43,7 +45,7 @@ export function initSocket(server: HttpServer, callingTimeouts?: CallingTimeouts
       const isOnline = online.has(userId);
       const lastSeen = isOnline ? undefined : new Date();
       const changed = await prisma.user.updateMany({
-        where: { id: userId, isOnline: !isOnline },
+        where: { id: userId, isOnline: !isOnline, ...(isOnline && { suspendedAt: null, deletedAt: null }) },
         data: { isOnline, lastSeen }
       });
       if (changed.count && isOnline === online.has(userId)) await publishPresence(userId, isOnline, lastSeen);
@@ -89,6 +91,7 @@ export function initSocket(server: HttpServer, callingTimeouts?: CallingTimeouts
           const limit = eventBudget(String(userId));
           if (limit.retryAfter) throw new ApiError(429, "RATE_LIMITED", "Too many events. Please try again later");
           await assertSessionActive(session);
+          if (writeEvents.has(name)) await assertWritableService();
           const result = await handle(schema.parse(input));
           reply({ ok: true, ...result });
         } catch (error) {

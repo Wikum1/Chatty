@@ -7,6 +7,7 @@ import type { Chat, ChatPreferences, Message, User } from "@/lib/types";
 import { useAuth } from "@/contexts/AuthContext";
 import { useSocket } from "@/contexts/SocketContext";
 import { useToast } from "@/contexts/ToastContext";
+import { useTheme } from "@/contexts/ThemeContext";
 import { WorkspaceSkeleton } from "@/components/common/Feedback";
 import { CallPanel } from "./CallPanel";
 import { useCalling } from "./useCalling";
@@ -28,6 +29,7 @@ import { useMessageOutbox } from "./useMessageOutbox";
 import { StarredDialog, type ConversationTab } from "./AdvancedDialogs";
 import { AccountSettings, NotificationCenter, StoriesDialog } from "./AccountDialogs";
 import { useNotifications } from "./useNotifications";
+import { useServiceStatus } from "./useServiceStatus";
 
 function getChatSortTime(chat: Chat) {
   return new Date(chat.latestMessage?.createdAt || chat.updatedAt || chat.createdAt).getTime();
@@ -37,6 +39,8 @@ export function ChatLayout() {
   const router = useRouter();
   const { user, token, isLoading, logout, setUser } = useAuth();
   const { socket } = useSocket();
+  const { t } = useTheme();
+  const { status: serviceStatus, adminAccess } = useServiceStatus(user?.id, socket);
   const notify = useToast();
   useEffect(() => {
     function showAlert() { notify("Your account just signed in from an unfamiliar browser. Check Sessions if this wasn’t you."); }
@@ -446,7 +450,11 @@ export function ChatLayout() {
   }
 
   return (
-    <main className="workspace">
+    <main className="workspace" data-service-notice={!!(serviceStatus?.maintenance || serviceStatus?.announcement)}>
+      {(serviceStatus?.maintenance || serviceStatus?.announcement) && <div className="service-notice" role="status">
+        {serviceStatus.maintenance && <strong>{t("Maintenance in progress")}</strong>}
+        {serviceStatus.announcement && <span dir="auto">{serviceStatus.announcement}</span>}
+      </div>}
       <div className="workspace-frame" data-conversation-open={!!selectedChat}>
         <WorkspaceNav currentUser={user} filter={chatFilter} folderOpen={!!folder}
           onFilterChange={(value) => { setChatFilter(value); setFolderId(null); }} onSettings={() => setDialog("profile")}
@@ -549,7 +557,7 @@ export function ChatLayout() {
       {dialog === "backups" && <ChatBackupsDialog key={user.id} chats={chats} currentChatId={selectedChatId} user={user}
         onClose={() => setDialog(null)} />}
       {dialog === "profile" && <ProfileDialog user={user} onSave={updateProfile} onLogout={logout}
-        onClose={() => setDialog(null)} onAccountSettings={() => setDialog("account")} onBackups={() => setDialog("backups")} />}
+        onClose={() => setDialog(null)} onAccountSettings={() => setDialog("account")} onBackups={() => setDialog("backups")} adminAccess={adminAccess} />}
       {dialog === "account" && <AccountSettings preferences={notifications.preferences} onSave={notifications.save} onClose={() => setDialog(null)} />}
       {dialog === "stars" && <StarredDialog chats={chats} user={user} onOpenChat={openChat} onClose={() => setDialog(null)} />}
       {dialog === "notifications" && <NotificationCenter chats={chats} user={user} onOpen={openChat} onClose={() => setDialog(null)} />}

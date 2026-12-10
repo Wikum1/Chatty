@@ -70,7 +70,7 @@ export async function login(req: Request, res: Response) {
     throw new ApiError(429, "RATE_LIMITED", "Too many login attempts. Please try again later");
   }
 
-  const user = await prisma.user.findUnique({ where: { email: data.email, deletedAt: null }, select: { ...publicUserSelect, password: true } });
+  const user = await prisma.user.findUnique({ where: { email: data.email, deletedAt: null, suspendedAt: null }, select: { ...publicUserSelect, password: true } });
   const validLength = Buffer.byteLength(data.password) <= 72;
   const isMatch = await bcrypt.compare(validLength ? data.password : "chatty-invalid-password", validLength && user ? user.password : await dummyHash);
   if (!user || !isMatch || !validLength) {
@@ -80,7 +80,7 @@ export async function login(req: Request, res: Response) {
   const userAgent = sessionAgent(req.get("User-Agent"));
   const { token, notice } = await prisma.$transaction(async (tx) => {
     const account = await lockAccount(tx, user.id);
-    if (account.password !== user.password || account.email !== user.email) {
+    if (account.suspendedAt || account.password !== user.password || account.email !== user.email) {
       throw new ApiError(401, "INVALID_CREDENTIALS", "Invalid email or password");
     }
     await verifySecondFactor(tx, user.id, account, data.code);

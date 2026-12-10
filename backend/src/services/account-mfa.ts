@@ -15,7 +15,7 @@ const recoveryHash = (value: string) => createHash("sha256").update(value).diges
 export async function lockAccount(tx: Prisma.TransactionClient, userId: number) {
   await tx.$queryRaw`SELECT id FROM User WHERE id = ${userId} FOR UPDATE`;
   const user = await tx.user.findUnique({ where: { id: userId, deletedAt: null }, select: {
-    email: true, emailVerifiedAt: true, password: true, sessionVersion: true, mfaSecret: true, securityAlerts: true,
+    email: true, emailVerifiedAt: true, password: true, sessionVersion: true, suspendedAt: true, mfaSecret: true, securityAlerts: true,
     mfaPendingSecret: true, mfaPendingUntil: true, mfaLastStep: true
   } });
   if (!user) throw invalidSession();

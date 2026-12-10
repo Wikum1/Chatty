@@ -50,7 +50,7 @@ export function verifyToken(token: string) {
 export async function assertSessionActive(session: JwtPayload, database: Pick<typeof prisma, "$queryRaw"> = prisma) {
   if (session.exp * 1000 <= Date.now()) throw new ApiError(401, "INVALID_SESSION", "Invalid or expired session");
   const active = await database.$queryRaw<{ id: number }[]>`
-    SELECT id FROM User WHERE id = ${session.userId} AND deletedAt IS NULL AND sessionVersion = ${session.version}
+    SELECT id FROM User WHERE id = ${session.userId} AND deletedAt IS NULL AND suspendedAt IS NULL AND sessionVersion = ${session.version}
     AND NOT EXISTS (SELECT 1 FROM RevokedSession WHERE tokenHash = ${session.sessionHash})
   `;
   if (!active.length) {
@@ -66,7 +66,7 @@ export async function trackSession(session: JwtPayload, agent?: string) {
   const { userId, sessionHash, exp } = session;
   if (await prisma.activeSession.findUnique({ where: { tokenHash: sessionHash }, select: { id: true } })) return;
   await prisma.$transaction(async (tx) => {
-    const users = await tx.$queryRaw<{ id: number }[]>`SELECT id FROM User WHERE id = ${userId} AND deletedAt IS NULL AND sessionVersion = ${session.version} FOR UPDATE`;
+    const users = await tx.$queryRaw<{ id: number }[]>`SELECT id FROM User WHERE id = ${userId} AND deletedAt IS NULL AND suspendedAt IS NULL AND sessionVersion = ${session.version} FOR UPDATE`;
     if (!users.length || await tx.revokedSession.findUnique({ where: { tokenHash: sessionHash } })) return;
     await tx.activeSession.upsert({
       where: { tokenHash: sessionHash },

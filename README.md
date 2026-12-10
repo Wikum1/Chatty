@@ -366,6 +366,19 @@ AI uses the existing schema. The selected provider processes the content you sha
 - In **Account settings**, choose a notification sound or add a local MP3, WAV, or Ogg file up to 256 KiB. Preview it in the browser. The existing notification sounds switch controls whether incoming messages can play it.
 - Appearance and language are saved in this browser. Sound choices and audio files are saved locally for the active account. Some advanced dialogs and server-generated messages still display in English.
 
+## Administration
+
+Apply `backend/prisma/updates/20261210_admin_operations.sql` after the private messaging update. Verify a private database backup and apply the SQL to a disposable copy before updating the existing database. Regenerate the Prisma client and rebuild the backend after updating the schema.
+
+With the compiled backend, run `npm run admin:access -- USER_ID ADMIN` from `backend` to review a role assignment. Add `--apply` to save it. Use `MODERATOR` for report review or `NONE` to revoke administration access. Role changes are recorded under the server operator in the audit log.
+
+- **Moderators** can review, reopen, or dismiss reports. They see the submitted report note and the involved account IDs.
+- **Administrators** can also search account records, suspend or restore access, review aggregate activity and storage, see operational errors and AI request outcomes, update service status, and review the durable audit log. Chat and attachment permissions still follow membership.
+- Suspending an account ends its sessions and pauses its scheduled messages while retaining its data. Restored accounts sign in again. Maintenance pauses new sends, calls, uploads, and scheduled delivery. Readers can open existing chats and sign in, and current calls can finish.
+- System announcements appear in the chat workspace and the public service status endpoint. Server error entries and hourly AI request outcomes are held in memory on the running server. The AI counters count HTTP request outcomes and leave provider billing details to the provider.
+
+With the backend compiled, `npm run test:admin` verifies permission boundaries and maintenance against the disposable `CHATTY_TEST_DATABASE_URL`.
+
 ## Account protection
 
 Apply the three additive account updates in this order after the call history update. Back up the database first, validate against a disposable copy, and check the schema for drift afterward.

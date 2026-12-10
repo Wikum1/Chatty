@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
+import Link from "next/link";
 import { Check, LogOut, Plus, Settings2, UserMinus, X } from "lucide-react";
 import { Avatar } from "@/components/common/Avatar";
 import { Dialog } from "@/components/common/Dialog";
@@ -95,13 +96,14 @@ export function GroupDialog({ onClose, onCreate }: {
   </Dialog>;
 }
 
-export function ProfileDialog({ user, onClose, onSave, onLogout, onAccountSettings, onBackups }: {
+export function ProfileDialog({ user, onClose, onSave, onLogout, onAccountSettings, onBackups, adminAccess }: {
   user: User;
   onClose: () => void;
   onSave: (fields: ProfileFields) => Promise<void>;
   onLogout: () => Promise<void>;
   onAccountSettings: () => void;
   onBackups: () => void;
+  adminAccess?: boolean;
 }) {
   const { theme, setTheme, accent, setAccent, lowData, setLowData, t } = useTheme();
   const { setUser, mediaReady } = useAuth();
@@ -196,6 +198,7 @@ export function ProfileDialog({ user, onClose, onSave, onLogout, onAccountSettin
       <Settings2 size={17} /> {t("Account settings")}
     </button>
     <button type="button" className="btn-secondary mt-3" onClick={onBackups} disabled={busy}>{t("Chat backups")}</button>
+    {adminAccess && <Link className="btn-secondary mt-3" href="/admin">{t("Administration")}</Link>}
     {user.username && <button type="button" className="btn-secondary mt-3" aria-expanded={sharing}
       onClick={() => setSharing((value) => !value)}>{t(sharing ? "Hide contact card" : "Share contact")}</button>}
     {sharing && user.username && <ContactCard user={{ ...user, username: user.username }} />}

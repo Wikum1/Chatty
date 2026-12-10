@@ -7,6 +7,7 @@ import { authorizeChatAction, ensurePublisher, ensureChatMember, withChatLock } 
 import { attachmentTypeFilter, removeMessage, revisionCutoff, writeMessage } from "./message.service.js";
 import { validateStructuredMessage } from "../utils/message-input.js";
 import { availableUpload } from "./attachment-storage.js";
+import { readServiceStatus } from "./service-status.js";
 
 type ScheduleInput = { content: string; sendAt: Date; type?: Exclude<MessageType, "SYSTEM">; attachmentId?: string | null };
 const scheduleMedia = { attachment: { select: { fileName: true, mimeType: true, size: true } } } as const;
@@ -111,6 +112,10 @@ async function processSchedule(chatId: number, id: string, now: Date) {
     if (!schedule) return;
     try {
       await authorizeChatAction(tx, chatId, schedule.senderId);
+      const [account] = await tx.$queryRaw<{ suspendedAt: Date | null }[]>`
+        SELECT suspendedAt FROM User WHERE id = ${schedule.senderId} FOR UPDATE
+      `;
+      if (account?.suspendedAt) return;
       await ensurePublisher(tx, chatId, schedule.senderId);
       if (schedule.type !== "TEXT" && !schedule.attachmentId) throw new ApiError(409, "INVALID_ATTACHMENT", "Scheduled attachment unavailable.");
     } catch (error) {
@@ -134,8 +139,8 @@ async function processSchedule(chatId: number, id: string, now: Date) {
 }
 
 export async function maintainMessages(now = new Date()) {
-  const schedules = await prisma.scheduledMessage.findMany({
-    where: { state: "PENDING", sendAt: { lte: now } }, orderBy: [{ sendAt: "asc" }, { id: "asc" }],
+  const schedules = (await readServiceStatus()).maintenance ? [] : await prisma.scheduledMessage.findMany({
+    where: { state: "PENDING", sendAt: { lte: now }, sender: { suspendedAt: null } }, orderBy: [{ sendAt: "asc" }, { id: "asc" }],
     take: 40, select: { id: true, chatId: true }
   });
   for (const { id, chatId } of schedules) {

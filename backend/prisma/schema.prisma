@@ -43,6 +43,17 @@ enum ContactState {
   DECLINED
 }
 
+enum AdminRole {
+  ADMIN
+  MODERATOR
+}
+
+enum AbuseReportState {
+  OPEN
+  REVIEWED
+  DISMISSED
+}
+
 model User {
   id                   Int          @id @default(autoincrement())
   name                 String
@@ -59,6 +70,7 @@ model User {
   discoverable         Boolean      @default(true)
   saveEditHistory      Boolean      @default(false)
   deletedAt            DateTime?
+  suspendedAt          DateTime?
   avatarUrl            String?
   coverAttachmentId    String?      @unique
   cover                Attachment?  @relation("ProfileCover", fields: [coverAttachmentId], references: [id], onDelete: SetNull)
@@ -72,6 +84,7 @@ model User {
   createdAt            DateTime     @default(now())
   updatedAt            DateTime     @updatedAt
   attachments          Attachment[]
+  adminAccess          AdminAccess?
 
   chatMembers   ChatMember[]
   sentMessages  Message[]          @relation("SentMessages")
@@ -126,12 +139,38 @@ model AbuseReport {
   chatId       Int
   reason       String   @db.VarChar(20)
   note         String   @db.VarChar(500)
+  status       AbuseReportState @default(OPEN)
+  reviewedAt   DateTime?
   createdAt    DateTime @default(now())
   reporter     User     @relation("FiledReports", fields: [reporterId], references: [id], onDelete: Restrict)
   targetUser   User     @relation("ReceivedReports", fields: [targetUserId], references: [id], onDelete: Restrict)
 
   @@index([reporterId, createdAt])
   @@index([targetUserId, createdAt])
+  @@index([status, createdAt, id])
+}
+
+model AdminAccess {
+  userId Int       @id
+  role   AdminRole
+  user   User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model AdminAudit {
+  id          Int      @id @default(autoincrement())
+  actorId     Int
+  action      String   @db.VarChar(32)
+  target      String?  @db.VarChar(64)
+  createdAt   DateTime @default(now())
+
+  @@index([actorId, createdAt])
+}
+
+model OperationalState {
+  id           Int      @id
+  maintenance  Boolean  @default(false)
+  announcement String   @default("") @db.VarChar(500)
+  updatedAt    DateTime @updatedAt
 }
 
 model MfaRecoveryCode {

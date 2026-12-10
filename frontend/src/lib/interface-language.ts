@@ -220,7 +220,9 @@ const labels = {
   "Change password": ["මුරපදය වෙනස් කරන්න", "கடவுச்சொல்லை மாற்று"],
   "Verify address": ["ලිපිනය තහවුරු කරන්න", "முகவரியைச் சரிபார்"],
   "Open Chatty": ["Chatty විවෘත කරන්න", "Chatty-ஐத் திற"],
-  "Back to sign in": ["පිවිසුම වෙත ආපසු", "உள்நுழைவுக்குத் திரும்பு"]
+  "Back to sign in": ["පිවිසුම වෙත ආපසු", "உள்நுழைவுக்குத் திரும்பு"],
+  "Administration": ["පරිපාලනය", "நிர்வாகம்"],
+  "Maintenance in progress": ["නඩත්තු කටයුතු සිදුවෙමින් පවතී", "பராமரிப்பு நடைபெறுகிறது"]
 } as const;
 
 export type InterfaceLabel = keyof typeof labels;

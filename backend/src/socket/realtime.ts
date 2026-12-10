@@ -29,6 +29,14 @@ export function disconnectSession(sessionHash: string) {
   io?.in(sessionRoom(sessionHash)).disconnectSockets(true);
 }
 
+export function disconnectUser(userId: number) {
+  io?.in(userRoom(userId)).disconnectSockets(true);
+}
+
+export function publishOperationalStatus(status: { maintenance: boolean; announcement: string; updatedAt: Date | null }) {
+  io?.emit("service_status", status);
+}
+
 export function emitToUser(userId: number, event: string, payload: unknown) {
   io?.to(userRoom(userId)).emit(event, payload);
 }

@@ -6,6 +6,7 @@ import { aiLanguages, createAiProvider, type AiProvider, type AiRequest } from "
 import { changedMessage, fileReference, loadAiFile, loadVoice, ownAiUpload, readAiMessages, voiceReference } from "../services/ai-input.js";
 import { getAttachmentFormat } from "../services/attachment-format.js";
 import { createMeetingConsent } from "../services/meeting-summary.js";
+import { measureAiRequest } from "../services/operations-metrics.js";
 import { assertSessionActive } from "../utils/jwt.js";
 import { ApiError, asApiError } from "../utils/api-error.js";
 import { rateLimit } from "../utils/rate-limit.js";
@@ -118,6 +119,7 @@ async function streamAssistant(res: Response, provider: AiProvider, input: z.inf
     const failure = signal.reason?.name === "TimeoutError"
       ? new ApiError(504, "AI_TIMEOUT", "The AI provider timed out. Try again.") : asApiError(error);
     if (!res.headersSent) throw failure;
+    res.locals.aiFailed = true;
     res.end(JSON.stringify({ type: "error", code: failure.code, message: failure.message }) + "\n");
   }
 }
@@ -148,6 +150,7 @@ export function createAiRouter(provider = createAiProvider(), timeoutMs = 25_000
   }
 
   router.use(requireAuth);
+  router.use(measureAiRequest);
   router.get("/status", rateLimit(40, 60_000, (req) => String(req.user!.userId)), (req, res) => {
     return res.json({ provider: provider?.name ?? null, ...(req.query.capabilities === "1" && {
       voice: !!provider?.transcribe, files: !!provider?.understand, stickers: !!provider?.sticker

@@ -15,15 +15,28 @@ import { contactRouter } from "./routes/contact.routes.js";
 import { communityRouter } from "./routes/community.routes.js";
 import { folderRouter } from "./routes/folder.routes.js";
 import { stickerRouter } from "./routes/sticker.routes.js";
+import { adminRouter } from "./routes/admin.routes.js";
+import { assertWritableService, readServiceStatus } from "./services/service-status.js";
 import { ApiError } from "./utils/api-error.js";
 import { rateLimit } from "./utils/rate-limit.js";
 
 export const app = express();
+const maintenanceExceptions = new Set(["/media/session", "/reports", "/auth/login", "/auth/logout", "/auth/password/request",
+  "/auth/password/reset", "/auth/email/request", "/auth/email/verify"]);
 
 if (process.env.TRUSTED_PROXY) app.set("trust proxy", process.env.TRUSTED_PROXY);
 app.use(cors({ origin: config.clientUrl, credentials: true }));
 app.use("/api", rateLimit(1200, 60000), (_req, res, next) => {
   res.set("Cache-Control", "private, no-store");
+  next();
+});
+app.get("/api/service-status", async (_req, res) => res.json(await readServiceStatus()));
+app.use("/api", async (req, _res, next) => {
+  const path = req.path.toLowerCase().replace(/\/+$/, "");
+  const receipts = req.method === "POST" && /^\/messages\/\d+\/(?:seen|delivered)$/.test(path);
+  if (!["GET", "HEAD", "OPTIONS"].includes(req.method) && !receipts && !maintenanceExceptions.has(path) && !/^\/admin(?:\/|$)/.test(path)) {
+    await assertWritableService();
+  }
   next();
 });
 app.use("/api/media", mediaRouter);
@@ -33,6 +46,7 @@ app.use("/api", express.json({ limit: "128kb", inflate: false }));
 app.get("/health", (_req, res) => {
   res.json({ status: "ok", app: "Chatty API" });
 });
+app.use("/api/admin", adminRouter);
 
 app.use("/api/auth", authRouter);
 app.use("/api/users", userRouter);
