@@ -7,6 +7,7 @@ import { Avatar } from "@/components/common/Avatar";
 import { Dialog } from "@/components/common/Dialog";
 import { ListSkeleton } from "@/components/common/Feedback";
 import { InterfaceLanguageSelect, useTheme } from "@/contexts/ThemeContext";
+import { usePwaInstall } from "@/contexts/PwaContext";
 import { defaultAccent } from "@/lib/appearance";
 import { apiFetch, uploadChatFile } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
@@ -106,6 +107,7 @@ export function ProfileDialog({ user, onClose, onSave, onLogout, onAccountSettin
   adminAccess?: boolean;
 }) {
   const { theme, setTheme, accent, setAccent, lowData, setLowData, t } = useTheme();
+  const install = usePwaInstall();
   const { setUser, mediaReady } = useAuth();
   const [sharing, setSharing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -198,6 +200,7 @@ export function ProfileDialog({ user, onClose, onSave, onLogout, onAccountSettin
       <Settings2 size={17} /> {t("Account settings")}
     </button>
     <button type="button" className="btn-secondary mt-3" onClick={onBackups} disabled={busy}>{t("Chat backups")}</button>
+    {install && !install.installed && <button type="button" className="btn-secondary mt-3" onClick={install.openInstall}>{t("Install Chatty")}</button>}
     {adminAccess && <Link className="btn-secondary mt-3" href="/admin">{t("Administration")}</Link>}
     {user.username && <button type="button" className="btn-secondary mt-3" aria-expanded={sharing}
       onClick={() => setSharing((value) => !value)}>{t(sharing ? "Hide contact card" : "Share contact")}</button>}

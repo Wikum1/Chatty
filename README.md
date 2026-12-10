@@ -379,6 +379,17 @@ With the compiled backend, run `npm run admin:access -- USER_ID ADMIN` from `bac
 
 With the backend compiled, `npm run test:admin` verifies permission boundaries and maintenance against the disposable `CHATTY_TEST_DATABASE_URL`.
 
+## Install Chatty
+
+Open Chatty over HTTPS on your device. Localhost also supports the service worker during development. In **Profile and settings**, choose **Install Chatty**. Chromium browsers can offer the native installation prompt when the site meets their criteria.
+
+- On **Android**, use the browser’s install prompt or its installation menu.
+- On **iPhone or iPad**, open Chatty in Safari and use **Share**, then **Add to Home Screen**.
+- On **Windows**, install Chatty from Microsoft Edge or another Chromium browser with app installation support.
+- On **macOS**, use the browser’s app installation action. In supported Safari versions, choose **File**, then **Add to Dock**. [PWA installation and browser support](https://developer.mozilla.org/en-US/docs/Web/Progressive_web_apps/Guides/Making_PWAs_installable)
+
+Choose **Update and reload** when an application update is ready. If the server is unreachable, Chatty displays a local fallback page. The worker caches the fallback, icons, and public build assets while keeping sign-in and API responses out of Cache Storage.
+
 ## Account protection
 
 Apply the three additive account updates in this order after the call history update. Back up the database first, validate against a disposable copy, and check the schema for drift afterward.

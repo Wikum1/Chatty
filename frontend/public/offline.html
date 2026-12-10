@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#13192c">
+    <meta name="robots" content="noindex">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+    <title>Chatty is offline</title>
+    <style>
+      * { box-sizing: border-box; }
+      html { color-scheme: dark; }
+      body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; background: #090d1b;
+        font: 16px/1.55 system-ui, sans-serif; color: #f5f5ff; }
+      main { width: min(100%, 420px); padding: clamp(18px, 6vw, 34px); border: 1px solid #303850; border-radius: 18px;
+        background: #13192c; }
+      img { display: block; margin-inline-start: -3px; }
+      h1 { margin: 10px 0 6px; font-size: 1.75rem; }
+      p { margin: 0 0 22px; color: #b8c2dd; }
+      a { display: inline-flex; min-height: 44px; align-items: center; border-radius: 9px; border: 1px solid #a19ad1;
+        color: #f5f5ff; background: #4834a2; padding: 7px 18px; font-weight: 640; text-decoration: none; }
+      a:focus-visible { outline: 2px solid #e0d7ff; outline-offset: 4px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <img src="/icons/chatty-192.png" width="58" height="58" alt="">
+      <h1>Chatty is offline</h1>
+      <p>Connect to the internet to open your conversations.</p>
+      <a href="/chat">Try again</a>
+    </main>
+  </body>
+</html>

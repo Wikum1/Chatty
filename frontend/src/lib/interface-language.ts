@@ -222,7 +222,8 @@ const labels = {
   "Open Chatty": ["Chatty විවෘත කරන්න", "Chatty-ஐத் திற"],
   "Back to sign in": ["පිවිසුම වෙත ආපසු", "உள்நுழைவுக்குத் திரும்பு"],
   "Administration": ["පරිපාලනය", "நிர்வாகம்"],
-  "Maintenance in progress": ["නඩත්තු කටයුතු සිදුවෙමින් පවතී", "பராமரிப்பு நடைபெறுகிறது"]
+  "Maintenance in progress": ["නඩත්තු කටයුතු සිදුවෙමින් පවතී", "பராமரிப்பு நடைபெறுகிறது"],
+  "Install Chatty": ["Chatty ස්ථාපනය කරන්න", "Chatty-ஐ நிறுவு"]
 } as const;
 
 export type InterfaceLabel = keyof typeof labels;
