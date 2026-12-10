@@ -2,6 +2,7 @@ import { format } from "date-fns";
 import { useEffect, useMemo, useState } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useTheme } from "@/contexts/ThemeContext";
+import { useOfflineMedia } from "./useOfflineMedia";
 import { Dialog } from "@/components/common/Dialog";
 import {
   BarChart3,
@@ -155,6 +156,7 @@ function renderMessageText(message: Message) {
 
 export function MessageBubble({
   message,
+  online,
   isMine,
   saveEditHistory,
   currentUserId,
@@ -176,6 +178,7 @@ export function MessageBubble({
   onReport
 }: {
   message: Message;
+  online: boolean;
   isMine: boolean;
   saveEditHistory: boolean;
   currentUserId: number;
@@ -230,10 +233,12 @@ export function MessageBubble({
   }
   const attachmentKind = structured?.kind === "video" || structured?.kind === "document" ? structured : null;
   const attachmentUrl = message.attachment || message.attachmentUrl ? `/api/media/messages/${message.id}` : null;
+  const offlineMedia = useOfflineMedia(message, attachmentUrl, online);
   const attachmentName = message.attachment?.fileName || attachmentKind?.fileName || "Document";
   const attachmentSize = message.attachment?.size ?? attachmentKind?.size;
   const video = message.attachment ? message.attachment.mimeType.startsWith("video/") : attachmentKind?.kind === "video";
-  const visibleAttachment = mediaReady && attachmentUrl && failedAttachment !== attachmentUrl ? attachmentUrl : null;
+  const remoteAttachment = online && mediaReady && attachmentUrl && failedAttachment !== attachmentUrl ? attachmentUrl : null;
+  const visibleAttachment = remoteAttachment ?? (offlineMedia.available !== failedAttachment ? offlineMedia.available : null);
   const deferredMedia = lowData && !!visibleAttachment && revealedAttachment !== visibleAttachment &&
     (message.type === "IMAGE" || message.type === "AUDIO" || video);
   const optionCount = structured?.kind === "poll" ? structured.options.length : 0;
@@ -282,7 +287,7 @@ export function MessageBubble({
             <>
               {message.forwarded && <p className="message-forwarded"><Forward size={13} />{t("Forwarded")}</p>}
               {attachmentUrl && !visibleAttachment && (
-                <p className="mb-2 text-sm opacity-80">{t(mediaReady ? "Attachment unavailable" : "Connecting to attachments…")}</p>
+                <p className="mb-2 text-sm opacity-80">{t(!online ? "Reconnect to open this attachment." : mediaReady ? "Attachment unavailable" : "Connecting to attachments…")}</p>
               )}
               {deferredMedia && <button type="button" className="btn-secondary media-load" onClick={() => setRevealedAttachment(visibleAttachment)}>
                 {t("Load media")}{attachmentSize ? " · " + new Intl.NumberFormat(language, { maximumFractionDigits: 1 }).format(attachmentSize / 1024) + " KiB" : ""}
@@ -442,6 +447,9 @@ export function MessageBubble({
           {canUseAi && <button type="button" className="btn-secondary" onClick={() => setAction("translate")}><Languages size={17} /> Translate message</button>}
           {canUseAi && !isMine && <button type="button" className="btn-secondary" onClick={() => setAction("reply")}><Sparkles size={17} /> Smart Reply</button>}
           {canUseAi && <button type="button" className="btn-secondary" onClick={() => { setAction(null); onSummarize(); }}><ListChecks size={17} /> Summarize message</button>}
+          {offlineMedia.allowed && <button type="button" className="btn-secondary" disabled={offlineMedia.busy || (!offlineMedia.available && !offlineMedia.canSave)}
+            onClick={() => void offlineMedia.toggle()}>{t(offlineMedia.busy ? "Working…" : offlineMedia.available ? "Remove offline copy" : "Save for offline")}</button>}
+          {offlineMedia.error && <p className="form-error" role="alert">{t("Could not update the offline copy.")}</p>}
           {message.type === "AUDIO" && attachmentUrl && <button type="button" className="btn-secondary" onClick={() => setAction("transcribe")}>
             <AudioLines size={17} /> Voice-to-text
           </button>}

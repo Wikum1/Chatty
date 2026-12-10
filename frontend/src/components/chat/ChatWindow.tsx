@@ -81,6 +81,7 @@ type Props = {
   loadingOlder: boolean;
   loadingHistory: boolean;
   historyError: string;
+  usingSavedHistory: boolean;
   onRetryHistory: () => void;
   onLoadOlder: () => Promise<void>;
   onVisibleMessages: (messages: Message[]) => void;
@@ -186,6 +187,7 @@ export function ChatWindow({
   loadingOlder,
   loadingHistory,
   historyError,
+  usingSavedHistory,
   onRetryHistory,
   onLoadOlder,
   onVisibleMessages,
@@ -851,7 +853,9 @@ export function ChatWindow({
         }}><X size={18} /></button>
       </div>}
 
-      {!online && <div className="offline-strip" role="status">You’re offline. Messages will send when you reconnect.</div>}
+      {(!online || usingSavedHistory) && <div className="offline-strip" role="status">
+        {t(usingSavedHistory ? "Showing saved history. Updates will sync when you reconnect." : "You’re offline. Messages will send when you reconnect.")}
+      </div>}
       {dragging && <div className="drop-overlay" aria-hidden="true">
         <div><CloudUpload size={35} /><strong>Drop files to send to {display.title}</strong></div>
       </div>}
@@ -1153,6 +1157,7 @@ export function ChatWindow({
                   onChange={() => tools.toggle(message)} />}
                 <MessageBubble
                   message={message}
+                  online={online}
                   liveTranslation={liveTranslation.translations?.get(message.id)}
                   translationLanguage={translationSetup?.language}
                   isMine={message.senderId === currentUser.id}

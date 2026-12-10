@@ -1,4 +1,4 @@
-import type { UploadKind } from "./api";
+import { getToken, type UploadKind } from "./api";
 
 export type QueuedMessage = {
   id: string;
@@ -52,10 +52,30 @@ export async function listQueuedMessages(userId: number): Promise<QueuedMessage[
   return rows.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
 }
 
-export function saveQueuedMessage(message: QueuedMessage) {
-  return runQueueRequest("readwrite", (store) => store.put(message));
+export function saveQueuedMessage(message: QueuedMessage, token: string) {
+  return runQueueRequest("readwrite", (store) => {
+    if (getToken() !== token) {
+      store.transaction.abort();
+      throw new DOMException("The account changed", "AbortError");
+    }
+    return store.put(message);
+  });
 }
 
 export function removeQueuedMessage(id: string) {
   return runQueueRequest("readwrite", (store) => store.delete(id));
+}
+
+export async function clearQueuedMessages(userId: number) {
+  const db = await openQueue();
+  await new Promise<void>((resolve, reject) => {
+    const transaction = db.transaction(storeName, "readwrite");
+    const cursor = transaction.objectStore(storeName).index("userId").openCursor(IDBKeyRange.only(userId));
+    cursor.onsuccess = () => {
+      const row = cursor.result;
+      if (row) { row.delete(); row.continue(); }
+    };
+    transaction.oncomplete = () => resolve();
+    transaction.onabort = transaction.onerror = () => reject(transaction.error ?? new Error("Could not clear the message queue"));
+  });
 }

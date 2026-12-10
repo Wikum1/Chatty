@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Socket } from "socket.io-client";
 import { ApiRequestError, apiFetch, getToken } from "@/lib/api";
+import { forgetOfflineMedia, refreshCachedMessage, rememberHistory, restoreHistory } from "@/lib/offline-store";
 import type { Message } from "@/lib/types";
 
 type Cursor = { version: number; id: number };
@@ -18,6 +19,7 @@ type History = {
   loadingOlder: boolean;
   again: boolean;
   floor: number;
+  cached: boolean;
   error?: string;
 };
 type Report = { delivered: Set<number>; seen: Set<number> };
@@ -25,12 +27,13 @@ type Report = { delivered: Set<number>; seen: Set<number> };
 const emptyMessages: Message[] = [];
 
 export function useChatTimeline({
-  chatId, socket, userId, token, onError, onChatsChanged, onAccessLost
+  chatId, socket, userId, token, offlineHistory, onError, onChatsChanged, onAccessLost
 }: {
   chatId: number | undefined;
   socket: Socket | null;
   userId: number | undefined;
   token: string | null;
+  offlineHistory: boolean;
   onError: (text: string) => void;
   onChatsChanged: () => void;
   onAccessLost: (chatId: number) => void;
@@ -39,23 +42,34 @@ export function useChatTimeline({
   const reporter = useRef<((chatId: number, ids: number[], seen: boolean) => void) | null>(null);
   const [view, setView] = useState<{
     chatId: number; userId: number; messages: Message[]; hasOlder: boolean;
-    loadingOlder: boolean; ready: boolean; error: string;
+    loadingOlder: boolean; ready: boolean; error: string; cached: boolean;
   } | null>(null);
   const retry = useRef<(() => void) | null>(null);
+  const settings = useRef(offlineHistory);
+  settings.current = offlineHistory;
   const retryHistory = useCallback(() => retry.current?.(), []);
 
   const refreshView = useCallback((history: History) => {
     if (current.current !== history || history.controller.signal.aborted) return;
+    const messages = [...history.items.values()].filter((message) => message.id >= history.floor).sort((a, b) => a.id - b.id);
     setView({
       chatId: history.chatId,
       userId: history.userId,
-      messages: [...history.items.values()].filter((message) => message.id >= history.floor).sort((a, b) => a.id - b.id),
+      messages,
       hasOlder: typeof history.before === "number",
       loadingOlder: history.loadingOlder,
-      ready: !!history.cursor,
-      error: history.error ?? ""
+      ready: !!history.cursor || history.cached,
+      error: history.error ?? "",
+      cached: history.cached
     });
+    if (settings.current && history.cursor && !history.cached) {
+      void rememberHistory({ id: history.userId, token: history.token }, history.chatId, messages, history.controller.signal).catch(() => {});
+    }
   }, []);
+
+  useEffect(() => {
+    if (offlineHistory && current.current?.cursor) refreshView(current.current);
+  }, [offlineHistory, refreshView]);
 
   const merge = useCallback((history: History, messages: Message[]) => {
     if (current.current !== history || history.controller.signal.aborted || getToken() !== history.token) return;
@@ -179,11 +193,23 @@ export function useChatTimeline({
 
   useEffect(() => {
     if (!socket) return;
+    function cacheChanged(message: Message) {
+      if (!settings.current || !token || !userId || getToken() !== token) return;
+      if (current.current?.chatId !== message.chatId) {
+        void refreshCachedMessage({ id: userId, token }, message).catch(() => {});
+      } else if (message.deletedForEveryone || message.expiresAt) {
+        void forgetOfflineMedia(userId, message.id).catch(() => {});
+      }
+    }
     function received(message: Message) {
       applyMessages([message]);
       noteDelivered([message]);
+      cacheChanged(message);
     }
-    function changed(message: Message) { applyMessages([message]); }
+    function changed(message: Message) {
+      applyMessages([message]);
+      cacheChanged(message);
+    }
     function receipts(payload: { chatId: number; userId: number; messages: Message[] }) {
       applyMessages(payload.messages);
       if (payload.userId === userId) onChatsChanged();
@@ -200,7 +226,7 @@ export function useChatTimeline({
       socket.off("message_reacted", changed);
       socket.off("message_receipts", receipts);
     };
-  }, [socket, userId, applyMessages, noteDelivered, onChatsChanged]);
+  }, [socket, userId, token, applyMessages, noteDelivered, onChatsChanged]);
 
   const loadOlder = useCallback(async () => {
     const history = current.current;
@@ -229,14 +255,33 @@ export function useChatTimeline({
     if (!chatId || !token || !userId) return;
     const history: History = {
       chatId, userId, token, items: new Map(), controller: new AbortController(),
-      floor: 0, loading: false, loadingOlder: false, again: false
+      floor: 0, loading: false, loadingOlder: false, again: false, cached: false
     };
     current.current = history;
     refreshView(history);
     const active = () => current.current === history && !history.controller.signal.aborted && getToken() === token;
+    let denied = false;
+
+    async function restore() {
+      if (!settings.current || !active() || !userId || !token || !chatId) return false;
+      const snapshot = await restoreHistory({ id: userId, token }, chatId).catch(() => undefined);
+      if (!active() || !snapshot || history.cursor || denied) return false;
+      history.cached = true;
+      history.error = undefined;
+      merge(history, snapshot.messages);
+      refreshView(history);
+      return true;
+    }
 
     async function refresh() {
-      if (!active() || !navigator.onLine) return;
+      if (!active()) return;
+      if (!navigator.onLine) {
+        if (!history.cursor && !history.cached && !(await restore()) && active()) {
+          history.error = "No history for this conversation is available offline yet.";
+          refreshView(history);
+        }
+        return;
+      }
       if (history.loading) {
         history.again = true;
         return;
@@ -251,6 +296,11 @@ export function useChatTimeline({
         if (!history.cursor) {
           const page = await apiFetch<Page>(`/messages/${history.chatId}`, { signal: signal() });
           if (!active()) return;
+          if (history.cached) {
+            history.items.clear();
+            history.cached = false;
+            history.again = true;
+          }
           history.cursor = page.syncCursor;
           history.before = page.beforeId;
           history.floor = page.messages[0]?.id ?? 0;
@@ -272,13 +322,17 @@ export function useChatTimeline({
         } while (more && active());
       } catch (error) {
         if (!active()) return;
-        if (error instanceof ApiRequestError && error.status === 404) onAccessLost(history.chatId);
+        if (error instanceof ApiRequestError && [403, 404].includes(error.status)) {
+          denied = true;
+          history.controller.abort();
+          onAccessLost(history.chatId);
+        }
         else if (error instanceof ApiRequestError && error.code === "SYNC_CURSOR_EXPIRED") {
           history.items.clear();
           history.cursor = undefined;
           history.before = undefined;
           history.again = true;
-        } else if (!history.cursor) {
+        } else if (!history.cursor && !history.cached && !(await restore()) && active()) {
           history.error = error instanceof Error ? error.message : "Could not load messages";
           refreshView(history);
         }
@@ -319,5 +373,5 @@ export function useChatTimeline({
   const selected = view?.chatId === chatId && view?.userId === userId ? view : null;
   return { messages: selected?.messages ?? emptyMessages, hasOlder: Boolean(selected?.hasOlder),
     loadingOlder: Boolean(selected?.loadingOlder), loadingHistory: !!chatId && !selected?.ready && !selected?.error,
-    historyError: selected?.error ?? "", retryHistory, applyMessages, loadOlder, reportVisible, getLatestMessage };
+    historyError: selected?.error ?? "", usingSavedHistory: !!selected?.cached, retryHistory, applyMessages, loadOlder, reportVisible, getLatestMessage };
 }

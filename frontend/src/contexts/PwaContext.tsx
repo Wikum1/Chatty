@@ -65,6 +65,7 @@ export function PwaProvider({ children }: { children: React.ReactNode }) {
       if (document.hidden || Date.now() - lastUpdate < 10 * 60_000) return;
       lastUpdate = Date.now();
       void registration.current?.update().then(offer).catch(() => {});
+      worker?.controller?.postMessage({ type: "CHATTY_WARM_SHELL" });
     }
 
     window.addEventListener("beforeinstallprompt", rememberPrompt);
@@ -72,6 +73,7 @@ export function PwaProvider({ children }: { children: React.ReactNode }) {
     display.addEventListener("change", onDisplay);
     if (worker && window.isSecureContext) {
       worker.addEventListener("controllerchange", changedController);
+      window.addEventListener("online", check);
       document.addEventListener("visibilitychange", check);
       void worker.register("/sw.js", { scope: "/", updateViaCache: "none" }).then((registered) => {
         if (disposed) return;
@@ -88,6 +90,7 @@ export function PwaProvider({ children }: { children: React.ReactNode }) {
       tracked?.removeEventListener("statechange", offer);
       worker?.removeEventListener("controllerchange", changedController);
       document.removeEventListener("visibilitychange", check);
+      window.removeEventListener("online", check);
       display.removeEventListener("change", onDisplay);
       window.removeEventListener("beforeinstallprompt", rememberPrompt);
       window.removeEventListener("appinstalled", finishInstall);

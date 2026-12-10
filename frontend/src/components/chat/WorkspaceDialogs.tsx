@@ -108,7 +108,7 @@ export function ProfileDialog({ user, onClose, onSave, onLogout, onAccountSettin
 }) {
   const { theme, setTheme, accent, setAccent, lowData, setLowData, t } = useTheme();
   const install = usePwaInstall();
-  const { setUser, mediaReady } = useAuth();
+  const { setUser, mediaReady, offlineHistory, setOfflineHistory } = useAuth();
   const [sharing, setSharing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -190,6 +190,17 @@ export function ProfileDialog({ user, onClose, onSave, onLogout, onAccountSettin
         {t("Low-data mode")}
       </label>
       <p className="muted text-sm" id="low-data-hint">{t("Load media only when you choose")}</p>
+      <label className="setting-check">
+        <input type="checkbox" checked={offlineHistory} disabled={busy} aria-describedby="offline-history-hint"
+          onChange={async (event) => {
+            setBusy(true);
+            try { await setOfflineHistory(event.target.checked); setError(""); }
+            catch (cause) { setError(cause instanceof Error ? cause.message : t("Please try again.")); }
+            finally { setBusy(false); }
+          }} />
+        {t("Keep recent chat history offline")}
+      </label>
+      <p className="muted text-sm" id="offline-history-hint">{t("Save recent conversations in this browser for your current session.")}</p>
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="profile-actions">
         <button type="button" className="btn-secondary danger-text" disabled={busy} onClick={() => void action(onLogout)}><LogOut size={16} /> {t("Sign out")}</button>

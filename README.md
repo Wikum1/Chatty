@@ -388,7 +388,14 @@ Open Chatty over HTTPS on your device. Localhost also supports the service worke
 - On **Windows**, install Chatty from Microsoft Edge or another Chromium browser with app installation support.
 - On **macOS**, use the browser’s app installation action. In supported Safari versions, choose **File**, then **Add to Dock**. [PWA installation and browser support](https://developer.mozilla.org/en-US/docs/Web/Progressive_web_apps/Guides/Making_PWAs_installable)
 
-Choose **Update and reload** when an application update is ready. If the server is unreachable, Chatty displays a local fallback page. The worker caches the fallback, icons, and public build assets while keeping sign-in and API responses out of Cache Storage.
+Choose **Update and reload** when an application update is ready. If the server is unreachable, Chatty uses a cached public chat shell or a local fallback page. The worker caches the anonymous shell, fallback, icons, and public build assets while keeping sign-in and API responses out of Cache Storage.
+
+### Use Chatty offline
+
+- Enable **Keep recent chat history offline** under **Profile and settings** while signed in and online. Open each conversation you want to revisit. Chatty keeps up to 50 conversations and 120 previously loaded messages per conversation in IndexedDB, encrypted to the current session.
+- Use **Save for offline** in the actions for an eligible attachment up to 5 MiB. Saved media shares a browser-local allowance of 32 MiB. Use **Remove offline copy** to free it. Disappearing messages stay out of saved history and media.
+- Drafts and queued sends persist in this browser. A queued message is delivered when the network and an authorized session are available. Chatty rechecks conversation access and reconciles edits, deletions, and acknowledged sends when reconnecting.
+- Sign out to clear this account’s offline history, attachment copies, drafts, and outbox on this browser. Server-side session revocation requires access to the live logout endpoint. If the session expires, sign in again before synchronizing another offline copy.
 
 ## Account protection
 

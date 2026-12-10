@@ -20,7 +20,7 @@ async function sendQueuedMessage(entry: QueuedMessage, token: string, signal: Ab
       ensureCurrentAccount();
       message = { ...message, ...uploadedMessageInfo(file, message.kind === "voice" ? "Voice message" : undefined) };
       // Keep the upload ID across timeouts so a committed send can be replayed exactly.
-      await saveQueuedMessage(message);
+      await saveQueuedMessage(message, token);
     }
     try {
       ensureCurrentAccount();
@@ -37,7 +37,7 @@ async function sendQueuedMessage(entry: QueuedMessage, token: string, signal: Ab
       if (attempt === 0 && message.file && message.attachmentId &&
         error instanceof ApiRequestError && error.code === "INVALID_ATTACHMENT") {
         message = { ...message, attachmentId: undefined };
-        await saveQueuedMessage(message);
+        await saveQueuedMessage(message, token);
         continue;
       }
       throw error;
@@ -103,7 +103,7 @@ export function useMessageOutbox(userId: number | undefined, token: string | nul
           }
           // Reload to keep an upload ID already persisted during this attempt.
           const saved = (await listQueuedMessages(account)).find(({ id }) => id === entry.id);
-          if (saved) await saveQueuedMessage({ ...saved, failure: error.message });
+          if (saved && active()) await saveQueuedMessage({ ...saved, failure: error.message }, token!);
           channel?.postMessage(account);
         } finally {
           if (active()) setSending(null);
@@ -168,7 +168,7 @@ export function useMessageOutbox(userId: number | undefined, token: string | nul
     if (!userId || !token || getToken() !== token) return false;
     try {
       if (input.file && input.file.size > 50 * 1024 * 1024) throw new Error("File must be 50MB or smaller");
-      await saveQueuedMessage({ ...input, id: crypto.randomUUID(), userId, createdAt: Date.now(), type: input.type ?? "TEXT" });
+      await saveQueuedMessage({ ...input, id: crypto.randomUUID(), userId, createdAt: Date.now(), type: input.type ?? "TEXT" }, token);
       if (worker.current?.userId === userId) worker.current.changed();
       return true;
     } catch (error) {
@@ -182,7 +182,7 @@ export function useMessageOutbox(userId: number | undefined, token: string | nul
     try {
       const entry = (await listQueuedMessages(userId)).find((item) => item.id === id);
       if (!entry) return;
-      if (retry) await saveQueuedMessage({ ...entry, failure: undefined });
+      if (retry) await saveQueuedMessage({ ...entry, failure: undefined }, token);
       else await removeQueuedMessage(id);
       if (worker.current?.userId === userId) worker.current.changed();
     } catch {

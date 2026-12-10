@@ -2,7 +2,8 @@
 
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { apiFetch, getToken, type UploadKind } from "@/lib/api";
+import { ApiRequestError, apiFetch, getToken, type UploadKind } from "@/lib/api";
+import { forgetChat, offlineEnabled, rememberChats, restoreChats } from "@/lib/offline-store";
 import type { Chat, ChatPreferences, Message, User } from "@/lib/types";
 import { useAuth } from "@/contexts/AuthContext";
 import { useSocket } from "@/contexts/SocketContext";
@@ -37,7 +38,8 @@ function getChatSortTime(chat: Chat) {
 
 export function ChatLayout() {
   const router = useRouter();
-  const { user, token, isLoading, logout, setUser } = useAuth();
+  const { user, token, isLoading, logout, setUser, offlineSession, offlineHistory } = useAuth();
+  const userId = user?.id;
   const { socket } = useSocket();
   const { t } = useTheme();
   const { status: serviceStatus, adminAccess } = useServiceStatus(user?.id, socket);
@@ -66,6 +68,7 @@ export function ChatLayout() {
   const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const chatsReloadTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const chatRequestRef = useRef(0);
+  const latestLiveChats = useRef<{ token: string; chats: Chat[] } | null>(null);
   const lastTypingAt = useRef(0);
   const pendingDrafts = useRef(new Set<number>());
   const viewedChatRef = useRef<number | undefined>(undefined);
@@ -109,18 +112,39 @@ export function ChatLayout() {
     const session = getToken();
     if (!session) return;
     const requestId = ++chatRequestRef.current;
-    const data = await apiFetch<{ chats: Chat[] }>("/chats", { signal: AbortSignal.timeout(12000) });
+    const owner = user?.id;
+    let list: Chat[];
+    try {
+      if (!navigator.onLine) throw new Error("Offline");
+      const { chats } = await apiFetch<{ chats: Chat[] }>("/chats", { signal: AbortSignal.timeout(8000) });
+      if (chatRequestRef.current !== requestId || getToken() !== session) return;
+      latestLiveChats.current = { token: session, chats };
+      if (owner && offlineEnabled(owner)) void rememberChats({ id: owner, token: session }, chats).catch(() => {});
+      list = chats;
+    } catch (cause) {
+      if (chatRequestRef.current !== requestId || getToken() !== session) return;
+      if (!owner || !offlineEnabled(owner) || (cause instanceof ApiRequestError && cause.status < 500)) throw cause;
+      list = await restoreChats({ id: owner, token: session });
+      if (!list.length && latestLiveChats.current?.token === session) list = latestLiveChats.current.chats;
+    }
     if (chatRequestRef.current !== requestId || getToken() !== session) return;
-    setChats(data.chats);
+    setChats(list);
     setListStatus("ready");
     const selectedId = viewedChatRef.current;
     if (selectedId !== undefined) {
-      const selected = data.chats.find((chat) => chat.id === selectedId) ?? null;
+      const selected = list.find((chat) => chat.id === selectedId) ?? null;
       if (!selected) viewedChatRef.current = undefined;
       setSelectedChat(selected);
     }
-    return data.chats;
-  }, []);
+    return list;
+  }, [user?.id]);
+
+  useEffect(() => {
+    const known = latestLiveChats.current;
+    if (offlineHistory && user?.id && token && known?.token === token) {
+      void rememberChats({ id: user.id, token }, known.chats).catch(() => {});
+    }
+  }, [offlineHistory, user?.id, token]);
 
   const scheduleLoadChats = useCallback(
     (delay = 250) => {
@@ -150,16 +174,29 @@ export function ChatLayout() {
   const handleAccessLost = useCallback((chatId: number) => {
     chatRequestRef.current++;
     setChats((current) => current.filter((chat) => chat.id !== chatId));
+    if (userId && token) {
+      const owner = userId;
+      const known = latestLiveChats.current;
+      if (known?.token === token) {
+        known.chats = known.chats.filter((chat) => chat.id !== chatId);
+        void rememberChats({ id: owner, token }, known.chats).catch(() => {});
+      }
+      void forgetChat(owner, chatId).catch(() => {});
+    }
     if (viewedChatRef.current === chatId) closeChat();
     scheduleLoadChats();
-  }, [closeChat, scheduleLoadChats]);
+  }, [closeChat, scheduleLoadChats, userId, token]);
+
+  useEffect(() => {
+    if (offlineSession && !offlineHistory) { setChats([]); closeChat(); }
+  }, [offlineHistory, offlineSession, closeChat]);
 
   const { messages, applyMessages, hasOlder, loadingOlder, loadingHistory, historyError,
-    retryHistory, loadOlder, reportVisible, getLatestMessage } = useChatTimeline({
-    chatId: selectedChatId, socket, userId: user?.id, token, onError: setError,
+    usingSavedHistory, retryHistory, loadOlder, reportVisible, getLatestMessage } = useChatTimeline({
+    chatId: selectedChatId, socket, userId: user?.id, token, offlineHistory, onError: setError,
     onChatsChanged: scheduleLoadChats, onAccessLost: handleAccessLost
   });
-  const draft = useChatDraft(user?.id, selectedChatId);
+  const draft = useChatDraft(user?.id, selectedChatId, token);
   const onAccepted = useCallback((message: Message) => {
     applyMessages([message]);
     scheduleLoadChats();
@@ -450,10 +487,11 @@ export function ChatLayout() {
   }
 
   return (
-    <main className="workspace" data-service-notice={!!(serviceStatus?.maintenance || serviceStatus?.announcement)}>
-      {(serviceStatus?.maintenance || serviceStatus?.announcement) && <div className="service-notice" role="status">
-        {serviceStatus.maintenance && <strong>{t("Maintenance in progress")}</strong>}
-        {serviceStatus.announcement && <span dir="auto">{serviceStatus.announcement}</span>}
+    <main className="workspace" data-service-notice={!!(offlineSession || serviceStatus?.maintenance || serviceStatus?.announcement)}>
+      {(offlineSession || serviceStatus?.maintenance || serviceStatus?.announcement) && <div className="service-notice" role="status">
+        {offlineSession && <strong>{t("Offline. Showing saved conversations.")}</strong>}
+        {serviceStatus?.maintenance && <strong>{t("Maintenance in progress")}</strong>}
+        {serviceStatus?.announcement && <span dir="auto">{serviceStatus.announcement}</span>}
       </div>}
       <div className="workspace-frame" data-conversation-open={!!selectedChat}>
         <WorkspaceNav currentUser={user} filter={chatFilter} folderOpen={!!folder}
@@ -503,11 +541,12 @@ export function ChatLayout() {
           onReactToMessage={reactToMessage}
           pendingMessages={pendingMessages}
           sendingMessageId={outbox.sending}
-          online={outbox.online}
+          online={outbox.online && !offlineSession}
           hasOlder={hasOlder}
           loadingOlder={loadingOlder}
           loadingHistory={loadingHistory}
-          historyError={historyError}
+            historyError={historyError}
+            usingSavedHistory={usingSavedHistory}
           onRetryHistory={retryHistory}
           onLoadOlder={loadOlder}
           onVisibleMessages={reportVisible}

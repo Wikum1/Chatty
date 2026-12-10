@@ -2,7 +2,10 @@
 
 import { useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
-import { apiFetch, sessionEndedEvent, updateMediaSession } from "@/lib/api";
+import { ApiRequestError, apiFetch, getToken, sessionEndedEvent, updateMediaSession } from "@/lib/api";
+import { clearQueuedMessages } from "@/lib/messageQueue";
+import { clearOfflineAccount, offlineEnabled, offlinePreferenceKey, offlinePreferencesEvent, rememberIdentity,
+  restoreIdentity, setOfflineEnabled, tokenExpiry, tokenOwner } from "@/lib/offline-store";
 import type { User } from "@/lib/types";
 import { contactQuery, readContactLink } from "@/lib/contact-link";
 
@@ -11,6 +14,9 @@ type AuthContextValue = {
   token: string | null;
   isLoading: boolean;
   mediaReady: boolean;
+  offlineSession: boolean;
+  offlineHistory: boolean;
+  setOfflineHistory: (enabled: boolean) => Promise<void>;
   login: (email: string, password: string, code?: string) => Promise<void>;
   register: (name: string, email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
@@ -25,18 +31,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [token, setToken] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [mediaToken, setMediaToken] = useState<string | null>(null);
+  const [offlineSession, setOfflineSession] = useState(false);
+  const [historyPreference, setHistoryPreference] = useState<{ userId: number; enabled: boolean }>();
   const userId = user?.id;
+  const offlineHistory = historyPreference?.userId === userId && !!historyPreference?.enabled;
 
-  const clearSession = useCallback(() => {
+  const clearSession = useCallback(async () => {
+    const existing = getToken();
+    const owner = existing && tokenOwner(existing, true);
     localStorage.removeItem("chatty_token");
     setToken(null);
     setUser(null);
     setMediaToken(null);
+    setOfflineSession(false);
+    if (owner) await Promise.all([clearOfflineAccount(owner, existing), clearQueuedMessages(owner)]);
   }, []);
 
   useEffect(() => {
-    window.addEventListener(sessionEndedEvent, clearSession);
-    return () => window.removeEventListener(sessionEndedEvent, clearSession);
+    const expired = () => { void clearSession().catch(() => {}); };
+    window.addEventListener(sessionEndedEvent, expired);
+    return () => window.removeEventListener(sessionEndedEvent, expired);
   }, [clearSession]);
 
   useEffect(() => {
@@ -45,28 +59,107 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setIsLoading(false);
       return;
     }
+    if (tokenExpiry(savedToken) <= Date.now()) {
+      void clearSession().catch(() => {}).finally(() => setIsLoading(false));
+      return;
+    }
 
-    setToken(savedToken);
-    apiFetch<{ user: User }>("/auth/me")
-      .then((data) => {
-        if (localStorage.getItem("chatty_token") === savedToken) setUser(data.user);
-      })
-      .catch(() => {
-        if (localStorage.getItem("chatty_token") === savedToken) setToken(null);
-      })
-      .finally(() => setIsLoading(false));
-  }, []);
+    const controller = new AbortController();
+    function current() { return !controller.signal.aborted && getToken() === savedToken; }
+    let refreshing = false;
+    async function verify() {
+      if (!savedToken || !current() || refreshing) return;
+      refreshing = true;
+      try {
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(6000)]);
+        const { user } = await apiFetch<{ user: User }>("/auth/me", { signal });
+        if (!current()) return;
+        setToken(savedToken);
+        setUser(user);
+        setOfflineSession(false);
+      } catch (cause) {
+        if (!current()) return;
+        if (cause instanceof ApiRequestError && cause.status < 500) return;
+        const restored = await restoreIdentity(savedToken).catch(() => undefined);
+        if (!current() || !restored) return;
+        setToken(savedToken);
+        setUser(restored);
+        setOfflineSession(true);
+      } finally {
+        refreshing = false;
+        if (!controller.signal.aborted) setIsLoading(false);
+      }
+    }
+    void verify();
+    window.addEventListener("online", verify);
+    return () => {
+      controller.abort();
+      window.removeEventListener("online", verify);
+    };
+  }, [clearSession]);
 
   useEffect(() => {
     function handleAuthChange(event: StorageEvent) {
       if ((event.key === "chatty_token" || event.key === null) && localStorage.getItem("chatty_token") !== token) {
         setToken(null);
         setUser(null);
+        setOfflineSession(false);
       }
     }
     window.addEventListener("storage", handleAuthChange);
     return () => window.removeEventListener("storage", handleAuthChange);
   }, [token]);
+
+  useEffect(() => {
+    if (!userId) return;
+    const owner = userId;
+    function updatePreference() { setHistoryPreference({ userId: owner, enabled: offlineEnabled(owner) }); }
+    function syncPreference(event: StorageEvent) {
+      if (event.key === offlinePreferenceKey(owner) || event.key === null) updatePreference();
+    }
+    updatePreference();
+    window.addEventListener(offlinePreferencesEvent, updatePreference);
+    window.addEventListener("storage", syncPreference);
+    return () => {
+      window.removeEventListener(offlinePreferencesEvent, updatePreference);
+      window.removeEventListener("storage", syncPreference);
+    };
+  }, [userId]);
+
+  useEffect(() => {
+    if (token && user && offlineHistory && !offlineSession) {
+      void rememberIdentity({ id: user.id, token }, user).catch(() => {});
+    }
+  }, [token, user, offlineHistory, offlineSession]);
+
+  const setOfflineHistory = useCallback(async (enabled: boolean) => {
+    if (!token || !user) return;
+    const account = { id: user.id, token };
+    if (enabled && (!window.isSecureContext || !window.indexedDB || !crypto.subtle)) {
+      throw new Error("Offline storage requires a secure connection and browser storage.");
+    }
+    await setOfflineEnabled(account, enabled);
+    if (enabled) {
+      try { await rememberIdentity(account, user); }
+      catch (cause) {
+        await setOfflineEnabled(account, false).catch(() => {});
+        throw cause;
+      }
+    }
+  }, [token, user]);
+
+  useEffect(() => {
+    if (!token) return;
+    let timer: ReturnType<typeof setTimeout>;
+    function check() {
+      if (!token || getToken() !== token) return;
+      const remaining = tokenExpiry(token) - Date.now();
+      if (remaining <= 0) void clearSession().catch(() => {});
+      else timer = setTimeout(check, Math.min(remaining, 2147483647));
+    }
+    check();
+    return () => clearTimeout(timer);
+  }, [token, clearSession]);
 
   useEffect(() => {
     if (!userId || !token) return;
@@ -75,7 +168,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let timer: ReturnType<typeof setTimeout>;
 
     async function refresh() {
-      if (pending || controller.signal.aborted || !token) return;
+      if (pending || controller.signal.aborted || !token || !navigator.onLine) return;
       clearTimeout(timer);
       pending = true;
       let delay = 3 * 60 * 1000;
@@ -114,6 +207,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     localStorage.setItem("chatty_token", data.token);
     setToken(data.token);
     setUser(data.user);
+    setOfflineSession(false);
     router.push("/chat" + contactQuery(readContactLink(window.location.search)));
   }, [router]);
 
@@ -126,19 +220,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     localStorage.setItem("chatty_token", data.token);
     setToken(data.token);
     setUser(data.user);
+    setOfflineSession(false);
     router.push("/chat" + contactQuery(readContactLink(window.location.search)));
   }, [router]);
 
   const logout = useCallback(async () => {
-    if (token) await updateMediaSession(token, "DELETE");
-    clearSession();
-    router.push("/login");
+    const revoke = token && navigator.onLine
+      ? updateMediaSession(token, "DELETE", AbortSignal.timeout(5000)).catch(() => {})
+      : Promise.resolve();
+    try { await clearSession(); }
+    finally {
+      await revoke;
+      router.push("/login");
+    }
   }, [clearSession, router, token]);
 
   const mediaReady = Boolean(userId && token && mediaToken === token);
   const value = useMemo(
-    () => ({ user, token, isLoading, mediaReady, login, register, logout, setUser }),
-    [user, token, isLoading, mediaReady, login, register, logout]
+    () => ({ user, token, isLoading, mediaReady, offlineSession, offlineHistory, setOfflineHistory, login, register, logout, setUser }),
+    [user, token, isLoading, mediaReady, offlineSession, offlineHistory, setOfflineHistory, login, register, logout]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

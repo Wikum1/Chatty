@@ -223,7 +223,16 @@ const labels = {
   "Back to sign in": ["පිවිසුම වෙත ආපසු", "உள்நுழைவுக்குத் திரும்பு"],
   "Administration": ["පරිපාලනය", "நிர்வாகம்"],
   "Maintenance in progress": ["නඩත්තු කටයුතු සිදුවෙමින් පවතී", "பராமரிப்பு நடைபெறுகிறது"],
-  "Install Chatty": ["Chatty ස්ථාපනය කරන්න", "Chatty-ஐ நிறுவு"]
+  "Install Chatty": ["Chatty ස්ථාපනය කරන්න", "Chatty-ஐ நிறுவு"],
+  "Keep recent chat history offline": ["මෑත කතාබස් නොබැඳිව සුරකින්න", "சமீபத்திய அரட்டை வரலாற்றை இணையமின்றிச் சேமி"],
+  "Save recent conversations in this browser for your current session.": ["වත්මන් සැසිය සඳහා මෑත කතාබස් මෙම බ්‍රවුසරයේ සුරකින්න.", "தற்போதைய அமர்வுக்காகச் சமீபத்திய உரையாடல்களை இந்த உலாவியில் சேமிக்கவும்."],
+  "Offline. Showing saved conversations.": ["නොබැඳියි. සුරැකි කතාබස් පෙන්වයි.", "இணைப்பு இல்லை. சேமித்த உரையாடல்கள் காட்டப்படுகின்றன."],
+  "Showing saved history. Updates will sync when you reconnect.": ["සුරැකි ඉතිහාසය පෙන්වයි. නැවත සම්බන්ධ වූ විට යාවත්කාලීන වේ.", "சேமித்த வரலாறு காட்டப்படுகிறது. மீண்டும் இணையும்போது புதுப்பிக்கப்படும்."],
+  "You’re offline. Messages will send when you reconnect.": ["ඔබ නොබැඳිව සිටී. නැවත සම්බන්ධ වූ විට පණිවිඩ යැවේ.", "இணைப்பு இல்லை. மீண்டும் இணையும்போது செய்திகள் அனுப்பப்படும்."],
+  "Save for offline": ["නොබැඳි භාවිතයට සුරකින්න", "இணையமின்றிப் பயன்படுத்தச் சேமி"],
+  "Remove offline copy": ["නොබැඳි පිටපත ඉවත් කරන්න", "இணையமின்றிச் சேமித்த நகலை நீக்கு"],
+  "Could not update the offline copy.": ["නොබැඳි පිටපත යාවත්කාලීන කළ නොහැකි විය.", "இணையமின்றிச் சேமித்த நகலைப் புதுப்பிக்க முடியவில்லை."],
+  "Reconnect to open this attachment.": ["මෙම ඇමුණුම විවෘත කිරීමට නැවත සම්බන්ධ වන්න.", "இந்த இணைப்பைத் திறக்க மீண்டும் இணையுங்கள்."]
 } as const;
 
 export type InterfaceLabel = keyof typeof labels;
