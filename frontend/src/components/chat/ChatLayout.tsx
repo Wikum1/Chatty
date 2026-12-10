@@ -15,6 +15,7 @@ import { CallHistoryDialog, useMissedCalls } from "./CallHistoryDialog";
 import { ChatSidebar, WorkspaceNav, type ChatFilter } from "./ChatSidebar";
 import { ChatWindow } from "./ChatWindow";
 import { AiAssistantDialog } from "./AiDialogs";
+import { AiMediaDialog } from "./AiMediaDialog";
 import { ContactsDialog } from "./ContactsDialog";
 import { CommunitiesDialog } from "./CommunitiesDialog";
 import { ChatFoldersDialog, useChatFolders } from "./ChatFoldersDialog";
@@ -52,7 +53,8 @@ export function ChatLayout() {
   const [typingText, setTypingText] = useState("");
   const [chatFilter, setChatFilter] = useState<ChatFilter>("chats");
   const [dialog, setDialog] = useState<"profile" | "account" | "group" | "details" | "stars" | "notifications" | "stories" | "calls" |
-    "assistant" | "contacts" | "communities" | "folders" | "backups" | null>(null);
+    "assistant" | "ai-media" | "contacts" | "communities" | "folders" | "backups" | null>(null);
+  const [assistantDraft, setAssistantDraft] = useState("");
   const [folderId, setFolderId] = useState<number | null>(null);
   const [contactLink, setContactLink] = useState<ReturnType<typeof readContactLink>>(null);
   const [initialTab, setInitialTab] = useState<ConversationTab>("about");
@@ -450,7 +452,8 @@ export function ChatLayout() {
           onFilterChange={(value) => { setChatFilter(value); setFolderId(null); }} onSettings={() => setDialog("profile")}
           onStarred={() => setDialog("stars")} onNotifications={() => setDialog("notifications")}
           onStories={() => setDialog("stories")} unread={notifications.unread}
-          onCalls={() => setDialog("calls")} missedCalls={missedCalls} onAssistant={() => setDialog("assistant")} onContacts={() => setDialog("contacts")} />
+          onCalls={() => setDialog("calls")} missedCalls={missedCalls}
+          onAssistant={() => { setAssistantDraft(""); setDialog("assistant"); }} onContacts={() => setDialog("contacts")} />
           <ChatSidebar
             currentUser={user}
             chats={filteredChats}
@@ -532,7 +535,10 @@ export function ChatLayout() {
       {launchChat && !groupCall && !call && groupSession.current && <GroupCallLauncher key={launchChat.id} chat={launchChat}
         session={groupSession.current} invite={groupInvite?.chatId === launchChat.id ? groupInvite : undefined} onClose={() => setCallLauncher(null)} />}
       {dialog === "calls" && <CallHistoryDialog user={user} onClose={() => setDialog(null)} onOpen={openChat} />}
-      {dialog === "assistant" && <AiAssistantDialog key={user.id} userId={user.id} onClose={() => setDialog(null)} />}
+      {dialog === "assistant" && <AiAssistantDialog key={user.id} userId={user.id} initialDraft={assistantDraft}
+        onMedia={() => setDialog("ai-media")} onClose={() => setDialog(null)} />}
+      {dialog === "ai-media" && <AiMediaDialog onUseVoice={(value) => { setAssistantDraft(value); setDialog("assistant"); }}
+        onClose={() => setDialog("assistant")} />}
       {dialog === "contacts" && <ContactsDialog initialContact={contactLink} onChat={startDirectChat}
         onClose={() => { setContactLink(null); setDialog(null); }} />}
       {dialog === "communities" && <CommunitiesDialog userId={user.id} onClose={() => setDialog(null)} onOpen={async (id) => {

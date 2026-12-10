@@ -145,7 +145,9 @@ test("authorization, atomic voting, rate limits, and session security", { timeou
     await react(bob, poll.id, "poll:3", 400);
     await react(bob, text.id, "poll:0", 400);
     await react(bob, text.id, "arbitrary text", 400);
+    const emojiBroadcast = event(aliceSocket, "message_reacted");
     await react(bob, text.id, "👩🏽‍💻");
+    assert.equal((await emojiBroadcast)[0].id, text.id);
     const broadcast = event(aliceSocket, "message_reacted");
     await react(bob, poll.id, "poll:0");
     assert.equal((await broadcast)[0].id, poll.id);

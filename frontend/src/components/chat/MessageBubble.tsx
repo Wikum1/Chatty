@@ -33,6 +33,7 @@ import { canShareText } from "@/lib/ai";
 import { spamWarning } from "@/lib/spam";
 import { AiTaskDialog } from "./AiDialogs";
 import { AdvancedAiDialog } from "./AdvancedAiDialog";
+import { AiMediaDialog } from "./AiMediaDialog";
 import { usePaged } from "./usePaged";
 
 type StructuredContent =
@@ -168,6 +169,8 @@ export function MessageBubble({
   onAddAiReply,
   draftLength,
   spamWarnings,
+  liveTranslation,
+  translationLanguage,
   onSummarize,
   onReport
 }: {
@@ -187,6 +190,8 @@ export function MessageBubble({
   onAddAiReply: (text: string) => void;
   draftLength: number;
   spamWarnings: boolean;
+  liveTranslation?: { source: string; text: string };
+  translationLanguage?: string;
   onSummarize: () => void;
   onReport: () => void;
 }) {
@@ -194,8 +199,10 @@ export function MessageBubble({
   const status = isMine ? receiptStatus(message, members) : undefined;
   const { mediaReady } = useAuth();
   const [failedAttachment, setFailedAttachment] = useState<string | null>(null);
-  const [action, setAction] = useState<"actions" | "edit" | "history" | "delete" | "react" | "reply" | "translate" | "transcribe" | null>(null);
+  const [action, setAction] = useState<"actions" | "edit" | "history" | "delete" | "react" | "reply" | "translate" | "transcribe" | "ai-file" | null>(null);
   const [expired, setExpired] = useState<string | null>(null);
+  const aiFileTask = message.type === "IMAGE" && ["image/jpeg", "image/png", "image/webp"].includes(message.attachment?.mimeType ?? "") ? "image"
+    : message.type === "FILE" && ["application/pdf", "text/plain"].includes(message.attachment?.mimeType ?? "") ? "document" : null;
   useEffect(() => {
     const timestamp = message.expiresAt;
     if (!timestamp) return;
@@ -374,6 +381,10 @@ export function MessageBubble({
             </>
           )}
 
+          {!gone && liveTranslation?.source === message.content && <div className="message-text mt-2 border-t border-current/20 pt-2">
+            <small>AI translation</small>
+            <p lang={translationLanguage}>{liveTranslation.text}</p>
+          </div>}
           {warning && <div className="spam-warning"><ShieldAlert size={16} aria-hidden="true" />
             <p><strong>Possible spam</strong> {warning}</p>
           </div>}
@@ -411,7 +422,10 @@ export function MessageBubble({
       {!gone && action === "transcribe" && message.type === "AUDIO" && attachmentUrl && <AdvancedAiDialog kind="transcribe"
         chatId={message.chatId} messageId={message.id} label={message.attachment?.fileName || "Voice message"}
         audioUrl={attachmentUrl} onClose={() => setAction(null)} />}
-      {action && !gone && action !== "reply" && action !== "translate" && action !== "transcribe" && <Dialog title={{
+      {!gone && action === "ai-file" && aiFileTask && visibleAttachment && <AiMediaDialog
+        file={{ chatId: message.chatId, messageId: message.id, label: attachmentName, url: visibleAttachment, task: aiFileTask }}
+        onUseVoice={() => {}} onClose={() => setAction(null)} />}
+      {action && !gone && action !== "reply" && action !== "translate" && action !== "transcribe" && action !== "ai-file" && <Dialog title={{
         actions: "Message actions", edit: "Edit message", history: "Edit history", delete: "Delete message?", react: "React to message"
       }[action]} onClose={() => setAction(null)}>
         {action === "actions" && <div className="message-action-list">
@@ -422,6 +436,9 @@ export function MessageBubble({
           {canUseAi && <button type="button" className="btn-secondary" onClick={() => { setAction(null); onSummarize(); }}><ListChecks size={17} /> Summarize message</button>}
           {message.type === "AUDIO" && attachmentUrl && <button type="button" className="btn-secondary" onClick={() => setAction("transcribe")}>
             <AudioLines size={17} /> Voice-to-text
+          </button>}
+          {aiFileTask && visibleAttachment && <button type="button" className="btn-secondary" onClick={() => setAction("ai-file")}>
+            <Sparkles size={17} />{aiFileTask === "image" ? "Describe image" : "Summarize document"}
           </button>}
           <button type="button" className="btn-secondary" onClick={() => run("forward")}><Forward size={17} /> Forward message</button>
           <button type="button" className="btn-secondary" onClick={() => run("star")}><Star size={17} /> {starred ? "Remove star" : "Star message"}</button>

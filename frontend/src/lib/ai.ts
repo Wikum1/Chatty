@@ -37,14 +37,14 @@ export function chooseAiText(messages: Message[]) {
   return selected.reverse();
 }
 
-export function aiAdvanced<T>(path: "summary" | "semantic-search" | "transcribe", input: object, provider: AiProvider, signal: AbortSignal) {
+export function aiAdvanced<T>(path: "summary" | "semantic-search" | "transcribe" | "assistant-voice" | "files" | "sticker", input: object, provider: AiProvider, signal: AbortSignal) {
   return apiFetch<T>("/ai/" + path, { method: "POST", signal, body: JSON.stringify({ ...input, provider, consent: true }) });
 }
 
 export type AiTask =
   | { task: "write"; draft: string; style: keyof typeof writingStyles }
   | ({ chatId: number; messageId: number; expectedText: string } & (
-    { task: "reply" } | { task: "translate"; language: keyof typeof aiLanguages }
+    { task: "reply" } | { task: "translate"; language: keyof typeof aiLanguages; live?: true }
   ));
 
 export function aiTool<T extends { text: string } | { suggestions: string[] }>(

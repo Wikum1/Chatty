@@ -8,11 +8,13 @@ import {
   streamAssistant, writingStyles, type AiProvider, type AiTask, type AssistantTurn
 } from "@/lib/ai";
 
+type AiStatus = { provider: AiProvider | null; voice?: boolean; files?: boolean; stickers?: boolean; error?: string };
+
 export function useAiStatus() {
-  const [result, setResult] = useState<{ provider: AiProvider | null; error?: string } | null>(null);
+  const [result, setResult] = useState<AiStatus | null>(null);
   useEffect(() => {
     const controller = new AbortController();
-    apiFetch<{ provider: AiProvider | null }>("/ai/status", { signal: controller.signal })
+    apiFetch<AiStatus>("/ai/status?capabilities=1", { signal: controller.signal })
       .then(setResult)
       .catch((error: unknown) => {
         if (!controller.signal.aborted) setResult({ provider: null, error: aiErrorMessage(error) });
@@ -123,18 +125,28 @@ function readHistory(key: string): AssistantTurn[] {
   } catch { return []; }
 }
 
-export function AiAssistantDialog({ userId, onClose }: { userId: number; onClose: () => void }) {
+export function AiAssistantDialog({ userId, onClose, onMedia, initialDraft = "" }: {
+  userId: number; onClose: () => void; onMedia: () => void; initialDraft?: string;
+}) {
   const key = `chatty:assistant:${userId}`;
   const [history, setHistory] = useState(() => readHistory(key));
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useState(initialDraft);
   const [pending, setPending] = useState<AssistantTurn | null>(null);
   const [error, setError] = useState("");
   const [confirmClear, setConfirmClear] = useState(false);
+  const [reading, setReading] = useState(false);
   const request = useRef<AbortController | null>(null);
+  const spoken = useRef<SpeechSynthesisUtterance | null>(null);
   const list = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const status = useAiStatus();
-  useEffect(() => () => request.current?.abort(), []);
+  useEffect(() => () => {
+    request.current?.abort();
+    if (spoken.current) {
+      spoken.current = null;
+      window.speechSynthesis.cancel();
+    }
+  }, []);
   useEffect(() => {
     if (list.current && follow.current) list.current.scrollTop = list.current.scrollHeight;
   }, [history, pending]);
@@ -174,7 +186,45 @@ export function AiAssistantDialog({ userId, onClose }: { userId: number; onClose
     setPending(null);
   }
 
+  function stopReading() {
+    if (!spoken.current) return;
+    spoken.current = null;
+    window.speechSynthesis.cancel();
+    setReading(false);
+  }
+
+  function readLatestAnswer() {
+    if (spoken.current) { stopReading(); return; }
+    const answer = history.at(-1)?.answer;
+    if (!answer) return;
+    const language = /[\u0D80-\u0DFF]/u.test(answer) ? "si" : /[\u0B80-\u0BFF]/u.test(answer) ? "ta" : "en";
+    const voice = window.speechSynthesis?.getVoices().find((option) =>
+      option.localService && option.lang.toLowerCase().split(/[-_]/)[0] === language);
+    if (!voice) {
+      setError("No on-device " + aiLanguages[language] + " voice is available in this browser.");
+      return;
+    }
+    const utterance = new SpeechSynthesisUtterance(answer);
+    utterance.voice = voice;
+    utterance.lang = voice.lang;
+    spoken.current = utterance;
+    setError("");
+    setReading(true);
+    function settle() {
+      if (spoken.current !== utterance) return;
+      spoken.current = null;
+      setReading(false);
+    }
+    utterance.onend = settle;
+    utterance.onerror = () => {
+      if (spoken.current === utterance) setError("The on-device voice could not read this answer.");
+      settle();
+    };
+    window.speechSynthesis.speak(utterance);
+  }
+
   function clear() {
+    stopReading();
     try {
       localStorage.removeItem(key);
       setHistory([]);
@@ -186,6 +236,7 @@ export function AiAssistantDialog({ userId, onClose }: { userId: number; onClose
   return <Dialog title="AI Assistant" onClose={onClose}>
     <div className="dialog-fields">
       <ProviderStatus status={status} shared="Your prompt and recent assistant turns are" />
+      <button type="button" className="btn-secondary justify-self-start" disabled={!!pending} onClick={onMedia}>Voice, files and stickers</button>
       {history.length > 0 && <div className="ai-history-actions">
         <p className="muted text-sm">History is stored in this browser.</p>
         {confirmClear ? <div className="dialog-actions">
@@ -200,7 +251,12 @@ export function AiAssistantDialog({ userId, onClose }: { userId: number; onClose
         }}>
         {(pending ? [...history, pending] : history).map((turn, index) => <div className="ai-turn" key={index}>
           <div className="ai-turn-user"><strong>You</strong><p dir="auto">{turn.prompt}</p></div>
-          <div className="ai-turn-answer"><strong>Assistant</strong><p dir="auto">{turn.answer || "Thinking…"}</p></div>
+          <div className="ai-turn-answer">
+            <strong>Assistant</strong><p dir="auto">{turn.answer || "Thinking…"}</p>
+            {index === history.length - 1 && <button type="button" className="btn-secondary" onClick={readLatestAnswer}>
+              {reading ? "Stop reading" : "Read answer aloud"}
+            </button>}
+          </div>
         </div>)}
       </div>}
       {pending && <span role="status" className="sr-only">Generating an assistant response</span>}

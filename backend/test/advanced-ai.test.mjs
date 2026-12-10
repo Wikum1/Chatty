@@ -50,7 +50,13 @@ test("local spam warnings require multiple signals and leave normal messages unf
   assert.match(spamWarning("Reply with details or enter your verification code at https://example.invalid"), /verification/);
   assert.match(spamWarning("You have won a lottery. Pay the release fee."), /payment/);
   assert.match(spamWarning("உங்கள் கடவுச்சொல் அனுப்பவும் https://example.invalid"), /verification/);
-  for (const message of ["Meeting moved to 3pm", "Read the password policy https://example.invalid", "Here's our project link https://example.invalid"]) {
+  assert.match(spamWarning("Bank support says it is urgent. Send gift cards right now."), /urgency/);
+  assert.match(spamWarning("Guaranteed returns. Make a deposit at https://example.invalid"), /investment/);
+  assert.match(spamWarning("Verify your account by signing in at https://bit.ly/example"), /sign in/);
+  assert.match(spamWarning("බැංකු නිලධාරි වහාම සැකසුම් ගාස්තු ගෙවන්න"), /urgency/);
+  assert.match(spamWarning("வங்கி அதிகாரி உடனடியாக செயலாக்கக் கட்டணம் செலுத்தவும்"), /urgency/);
+  for (const message of ["Meeting moved to 3pm", "Read the password policy https://example.invalid", "Here's our project link https://example.invalid",
+    "Call bank support about the upcoming holiday", "I bought gift cards for our office", "Read the handbook at https://bit.ly/example"]) {
     assert.equal(spamWarning(message), null);
   }
 });
@@ -59,6 +65,8 @@ test("advanced AI routes use consented snapshots and preserve message access", {
   const requests = [];
   let waitForSearch;
   let enterSearch;
+  let waitForMeeting;
+  let enterMeeting;
   let searchAnswer = [2, 1];
   const summary = { summary: "The demo moved to Friday.", keyPoints: ["Demo timing changed"], actionItems: ["Prepare slides"] };
   const provider = createAiProvider({ CHATTY_AI_PROVIDER: "gemini", GEMINI_API_KEY: "synthetic", GEMINI_MODEL: "fixture" }, async (_url, request) => {
@@ -79,7 +87,13 @@ test("advanced AI routes use consented snapshots and preserve message access", {
         enterSearch?.();
         if (waitForSearch) await waitForSearch;
         reply = { matches: searchAnswer };
-      } else reply = summary;
+      } else {
+        if (payload.systemInstruction.parts[0].text.includes("reviewed meeting notes")) {
+          enterMeeting?.();
+          if (waitForMeeting) await waitForMeeting;
+        }
+        reply = summary;
+      }
     }
     return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify(reply) }] }, finishReason: "STOP" }] });
   });
@@ -96,9 +110,9 @@ test("advanced AI routes use consented snapshots and preserve message access", {
     await rm(uploads, { recursive: true, force: true });
   });
 
-  async function api(path, { token, body, status = 200 } = {}) {
+  async function api(path, { token, body, status = 200, method = body ? "POST" : "GET" } = {}) {
     const result = await fetch(`http://127.0.0.1:${server.address().port}/api${path}`, {
-      method: body ? "POST" : "GET", signal: AbortSignal.timeout(8000),
+      method, signal: AbortSignal.timeout(8000),
       headers: { "Content-Type": "application/json", ...(token && { Authorization: `Bearer ${token}` }) }, body: body && JSON.stringify(body)
     });
     assert.equal(result.status, status, path);
@@ -135,6 +149,56 @@ test("advanced AI routes use consented snapshots and preserve message access", {
     assert.equal((await api("/mock/semantic-search", { token: alice.token, body: semantic, status: 502 })).code, "AI_INVALID_RESPONSE");
     searchAnswer = [2, 1];
     assert.ok(!JSON.stringify(requests).includes(notSelected.content));
+  });
+
+  await t.test("meeting notes require unanimous consent and revoke a pending provider result", async () => {
+    const [organizer, participant] = await Promise.all(["Meeting organizer", "Meeting participant"].map(account));
+    const group = await api("/chats/group", { token: organizer.token, status: 201, body: { title: "Fixture meeting", memberIds: [participant.user.id] } });
+    const chatId = group.chat.id;
+    const meetingPost = (content) => api("/messages", { token: organizer.token, status: 201,
+      body: { chatId, content, clientMessageId: randomUUID() } });
+    const note = (await meetingPost("The agreed date is Friday. Prepare slides.")).message;
+    await meetingPost("An unrelated note.");
+    const path = "/mock/meetings/" + chatId;
+    const input = { consent: true, provider: "gemini", language: "ta", messages: [entry(note)] };
+    const { id } = await api(path, { token: organizer.token, body: input, status: 201 });
+    const proposal = path + "/" + id;
+    const generation = { consent: true, provider: "gemini" };
+    const approve = (value) => api(proposal, { token: participant.token, method: "PUT", body: { approve: value } });
+    const request = (token, status = 200) => api(proposal + "/summary", { token, body: generation, status });
+    const before = requests.length;
+    assert.equal((await api(proposal, { token: outsider.token, status: 404 })).code, "MEETING_UNAVAILABLE");
+    assert.equal((await api(path, { token: participant.token })).requests.length, 1);
+    assert.deepEqual((await api(proposal, { token: participant.token })).messages, [{ id: note.id, content: note.content }]);
+    assert.equal((await request(organizer.token, 409)).code, "MEETING_CONSENT_REQUIRED");
+    assert.equal((await request(participant.token, 404)).code, "MEETING_UNAVAILABLE");
+    assert.equal(requests.length, before);
+    assert.equal((await approve(true)).approvedCount, 2);
+    let release;
+    const entered = new Promise((resolve) => { enterMeeting = resolve; });
+    waitForMeeting = new Promise((resolve) => { release = resolve; });
+    const pending = request(organizer.token, 409);
+    try {
+      await Promise.race([entered, pending.then(() => { throw Error("The summary finished before the revocation check"); })]);
+      assert.equal((await approve(false)).approvedCount, 1);
+    } finally { release(); }
+    assert.equal((await pending).code, "MEETING_CONSENT_REQUIRED");
+    enterMeeting = undefined;
+    waitForMeeting = undefined;
+    await approve(true);
+    assert.deepEqual(await request(organizer.token), summary);
+    assert.match(requests.at(-1).systemInstruction.parts[0].text, /Tamil/);
+    assert.deepEqual(JSON.parse(requests.at(-1).contents[0].parts[0].text).messages, [{ number: 1, text: note.content }]);
+    assert.equal((await api(path, { token: participant.token })).requests.length, 0);
+    const later = await api(path, { token: organizer.token, body: input, status: 201 });
+    const laterPath = path + "/" + later.id;
+    await api(laterPath, { token: participant.token, method: "PUT", body: { approve: true } });
+    const beforeEdit = requests.length;
+    await prisma.message.update({ where: { id: note.id }, data: { content: "Edited note" } });
+    await api(laterPath + "/summary", { token: organizer.token, body: generation, status: 409 });
+    await api("/chats/" + chatId + "/members/" + participant.user.id, { token: organizer.token, method: "DELETE" });
+    await api(laterPath + "/summary", { token: organizer.token, body: generation, status: 400 });
+    assert.equal(requests.length, beforeEdit);
   });
 
   await t.test("search returns fresh authorization and hides deleted or expired messages", async () => {

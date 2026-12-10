@@ -16,6 +16,8 @@ import {
   Forward,
   Info,
   ListChecks,
+  ListTodo,
+  Languages,
   MessageCircle,
   FileText,
   Flag,
@@ -57,6 +59,9 @@ import { ScheduleDialog } from "./ScheduleDialog";
 import { StickerPacks } from "./StickerPacks";
 import { AiTaskDialog } from "./AiDialogs";
 import { AdvancedAiDialog } from "./AdvancedAiDialog";
+import { LiveTranslationDialog } from "./LiveTranslationDialog";
+import { MeetingSummaryDialog } from "./MeetingSummaryDialog";
+import { useLiveTranslation, type TranslationSetup } from "./useLiveTranslation";
 import { ReportDialog, type ReportTarget } from "./ReportDialog";
 import { aiTextLimit, canShareText, chooseAiText, type AiTextMessage } from "@/lib/ai";
 
@@ -253,6 +258,10 @@ export function ChatWindow({
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const audioInputRef = useRef<HTMLInputElement | null>(null);
   const chatId = selectedChat?.id;
+  const [translationSetup, setTranslationSetup] = useState<TranslationSetup | null>(null);
+  const [translationDialog, setTranslationDialog] = useState<number>();
+  const [meetingDialog, setMeetingDialog] = useState<{ chatId: number; notes?: AiTextMessage[] }>();
+  const liveTranslation = useLiveTranslation(translationSetup, chatId, currentUser.id);
   const voice = useVoiceDraft(chatId, setMiniPanel);
   const search = useMessageSearch(chatId, searchOpen ? messageQuery : "", online);
   const list = useRef<HTMLDivElement | null>(null);
@@ -326,6 +335,9 @@ export function ChatWindow({
       setAdvancedAi(null);
       setJump(null);
       setScheduling(false);
+      setTranslationSetup(null);
+      setTranslationDialog(undefined);
+      setMeetingDialog(undefined);
       clearSelection();
       setContactForm({ name: "", phone: "", email: "" });
       setPollForm({ question: "", options: ["", ""] });
@@ -730,6 +742,13 @@ export function ChatWindow({
               <button type="button" onClick={() => { setMoreOpen(false); moreTrigger.current?.focus(); onOpenBackups(); }}>
                 <CloudUpload size={17} /> Chat backups
               </button>
+              <button type="button" onClick={() => { setMoreOpen(false); moreTrigger.current?.focus(); setTranslationDialog(selectedChat.id); }}>
+                <Languages size={17} /> Live translation{liveTranslation.active ? " on" : ""}
+              </button>
+              {selectedChat.type === "GROUP" && !channel && selectedChat.members.length >= 2 && selectedChat.members.length <= 20 &&
+                <button type="button" onClick={() => {
+                  setMoreOpen(false); moreTrigger.current?.focus(); setMeetingDialog({ chatId: selectedChat.id });
+                }}><ListTodo size={17} /> Meeting summaries</button>}
               <button type="button" onClick={() => { setMoreOpen(false); moreTrigger.current?.focus(); tools.start(); }}>
                 <CheckSquare size={17} /> Select messages
               </button>
@@ -764,6 +783,12 @@ export function ChatWindow({
           title={selectedAiMessages.length !== tools.selected.length ? "Choose plain-text messages totaling up to 12,000 characters" : "Summarize selected"}
           disabled={!tools.selected.length || selectedAiMessages.length !== tools.selected.length}
           onClick={() => setAdvancedAi({ chatId: selectedChat.id, kind: "summary", messages: selectedAiMessages })}><ListChecks size={17} /></button>
+        {selectedChat.type === "GROUP" && !channel && selectedChat.members.length >= 2 && selectedChat.members.length <= 20 &&
+          <button type="button" className="icon-button" aria-label="Request consent for meeting notes"
+            title={selectedAiMessages.length !== tools.selected.length || selectedAiMessages.some((message) => message.expiresAt)
+              ? "Choose plain-text notes that do not disappear" : "Request consent for meeting notes"}
+            disabled={!selectedAiMessages.length || selectedAiMessages.length !== tools.selected.length || selectedAiMessages.some((message) => message.expiresAt)}
+            onClick={() => setMeetingDialog({ chatId: selectedChat.id, notes: selectedAiMessages })}><ListTodo size={17} /></button>}
         <button className="icon-button" aria-label="Star selected" title="Star selected" type="button" disabled={tools.busy || !tools.selected.length} onClick={() => tools.starSelection(true)}><Star size={17} /></button>
         <button className="icon-button" aria-label="Unstar selected" title="Unstar selected" type="button" disabled={tools.busy || !tools.selected.some((message) => tools.starred.has(message.id))} onClick={() => tools.starSelection(false)}><Star size={17} fill="currentColor" /></button>
         <button className="icon-button danger-text" aria-label="Delete selected" title="Delete selected" type="button"
@@ -775,6 +800,14 @@ export function ChatWindow({
         <CalendarClock size={14} /> New messages disappear after {selectedChat.expirationSeconds < 86400
           ? "1 hour" : selectedChat.expirationSeconds / 86400 + (selectedChat.expirationSeconds === 86400 ? " day" : " days")}
       </div>}
+      {liveTranslation.active && <div className="expiration-strip">
+        <Languages size={14} /> <span role="status">{liveTranslation.error || "Live translation on"}</span>
+        <button type="button" onClick={() => setTranslationSetup(null)}>Turn off</button>
+      </div>}
+      {translationDialog === selectedChat.id && <LiveTranslationDialog key={selectedChat.id} chatId={selectedChat.id}
+        current={liveTranslation.active ? translationSetup : null} onChange={setTranslationSetup} onClose={() => setTranslationDialog(undefined)} />}
+      {meetingDialog?.chatId === selectedChat.id && <MeetingSummaryDialog key={selectedChat.id} chatId={selectedChat.id}
+        userId={currentUser.id} notes={meetingDialog.notes} onClose={() => setMeetingDialog(undefined)} />}
       {tools.modal?.kind === "forward" && <ForwardDialog messages={tools.modal.messages} chats={chats} user={currentUser}
         onClose={tools.close} onForwarded={tools.forwarded} />}
       {tools.modal?.kind === "delete" && <Dialog title={"Delete " + tools.modal.messages.length + " selected messages?"} onClose={tools.close}>
@@ -1118,6 +1151,8 @@ export function ChatWindow({
                   onChange={() => tools.toggle(message)} />}
                 <MessageBubble
                   message={message}
+                  liveTranslation={liveTranslation.translations?.get(message.id)}
+                  translationLanguage={translationSetup?.language}
                   isMine={message.senderId === currentUser.id}
                   saveEditHistory={saveEditHistory}
                   currentUserId={currentUser.id}
