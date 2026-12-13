@@ -3,6 +3,7 @@ import jwt from "jsonwebtoken";
 import type { SignOptions } from "jsonwebtoken";
 import { config } from "../config.js";
 import { prisma } from "../prisma.js";
+import { removePushSubscriptions } from "../services/push-subscriptions.js";
 import { ApiError } from "./api-error.js";
 
 const issuer = "chatty";
@@ -90,6 +91,7 @@ export async function revokeSession(session: Pick<JwtPayload, "userId" | "sessio
       update: {}
     });
     await tx.activeSession.deleteMany({ where: { tokenHash: session.sessionHash, userId: session.userId } });
+    await removePushSubscriptions(tx, session.userId, session.sessionHash);
   });
   const now = Date.now();
   if (now >= nextPrune) {

@@ -6,6 +6,7 @@ import { ApiError } from "../utils/api-error.js";
 import { requestBudget } from "../utils/rate-limit.js";
 import type { JwtPayload } from "../utils/jwt.js";
 import { createAuthenticator, matchAuthenticator } from "./account-totp.js";
+import { removePushSubscriptions } from "./push-subscriptions.js";
 
 const invalidCode = () => new ApiError(401, "MFA_INVALID", "Enter a new authenticator code or an unused recovery code.");
 const invalidSession = () => new ApiError(401, "INVALID_SESSION", "Invalid or expired session");
@@ -56,6 +57,7 @@ export async function invalidateAccountSessions(tx: Prisma.TransactionClient, us
   await tx.user.update({ where: { id: userId }, data: { sessionVersion: { increment: 1 } } });
   const sessions = await tx.activeSession.findMany({ where: { userId }, select: { tokenHash: true } });
   await tx.activeSession.deleteMany({ where: { userId } });
+  await removePushSubscriptions(tx, userId);
   return sessions;
 }
 

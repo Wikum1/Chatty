@@ -85,6 +85,7 @@ model User {
   updatedAt            DateTime     @updatedAt
   attachments          Attachment[]
   adminAccess          AdminAccess?
+  pushSubscriptions    PushSubscription[]
 
   chatMembers   ChatMember[]
   sentMessages  Message[]          @relation("SentMessages")
@@ -171,6 +172,27 @@ model OperationalState {
   maintenance  Boolean  @default(false)
   announcement String   @default("") @db.VarChar(500)
   updatedAt    DateTime @updatedAt
+}
+
+model PushSubscription {
+  id             String   @id @default(uuid()) @db.Char(36)
+  userId         Int
+  endpointHash   String   @unique @db.Char(64)
+  endpoint       String   @db.VarChar(2048)
+  p256dh         String   @db.VarChar(90)
+  auth           String   @db.VarChar(24)
+  vapidKeyHash   String   @db.Char(64)
+  sessionHash    String   @db.Char(64)
+  sessionVersion Int
+  sessionExpires DateTime
+  messages       Boolean  @default(true)
+  calls          Boolean  @default(true)
+  previews       Boolean  @default(false)
+  updatedAt      DateTime @updatedAt
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, sessionExpires])
+  @@index([sessionHash])
 }
 
 model MfaRecoveryCode {

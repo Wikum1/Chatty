@@ -82,8 +82,16 @@ export async function updateMediaSession(token: string, method: "POST" | "DELETE
     cache: "no-store",
     signal
   });
-  if (response.status === 401 && method === "POST" && !signal?.aborted) notifyInvalidSession(token);
-  if (!response.ok && !(method === "DELETE" && response.status === 401)) {
+  if (method === "DELETE") {
+    if (response.status === 204) return;
+    if (response.status === 401) {
+      const data = await response.json().catch(() => null);
+      if (data?.code === "INVALID_SESSION") return;
+    }
+    throw new ApiRequestError("Server sign-out could not be confirmed.", response.status);
+  }
+  if (response.status === 401 && !signal?.aborted) notifyInvalidSession(token);
+  if (!response.ok) {
     throw new Error("Could not update the media session");
   }
 }

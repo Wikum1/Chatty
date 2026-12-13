@@ -4,6 +4,7 @@ import { z } from "zod";
 import { requireAuth } from "../middleware/auth.js";
 import { prisma } from "../prisma.js";
 import { operationsMetrics } from "../services/operations-metrics.js";
+import { removePushSubscriptions } from "../services/push-subscriptions.js";
 import { publishServiceStatus, readServiceStatus } from "../services/service-status.js";
 import { disconnectUser, publishOperationalStatus, publishPresence } from "../socket/realtime.js";
 import { ApiError } from "../utils/api-error.js";
@@ -102,7 +103,10 @@ adminRouter.put("/users/:id/suspension", async (req, res) => {
     const updated = await tx.user.update({ where: { id: userId }, select: userFields, data: {
       suspendedAt: suspended ? new Date() : null, sessionVersion: { increment: 1 }, ...(suspended && { isOnline: false, lastSeen: new Date() })
     } });
-    if (suspended) await tx.activeSession.deleteMany({ where: { userId } });
+    if (suspended) {
+      await tx.activeSession.deleteMany({ where: { userId } });
+      await removePushSubscriptions(tx, userId);
+    }
     await tx.adminAudit.create({ data: { actorId: session.userId, action: suspended ? "SUSPEND_USER" : "RESTORE_USER", target: String(userId) } });
     return updated;
   });

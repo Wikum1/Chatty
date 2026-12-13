@@ -11,6 +11,7 @@ import { apiFetch, uploadChatFile } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
 import { useTheme } from "@/contexts/ThemeContext";
 import { NotificationSoundSettings } from "./NotificationSoundSettings";
+import { PushNotificationSettings } from "./PushNotificationSettings";
 import { AccountSecurity } from "./AccountSecurity";
 import { getChatDisplay } from "@/lib/chat";
 import type { AccountPreferences, Chat, Message, User } from "@/lib/types";
@@ -189,6 +190,7 @@ export function AccountSettings({ preferences, onSave, onClose }: {
         {user && <NotificationSoundSettings userId={user.id} key={user.id} />}
         <p className="muted text-sm">{t("Alerts work while Chatty is open.")}</p>
       </div>
+      {user && <PushNotificationSettings userId={user.id} key={"push:" + user.id} />}
       <div className="feature-entry"><strong>{t("Presence privacy")}</strong>
         <label className="setting-check"><input type="checkbox" checked={preferences.discoverable} disabled={busy}
           onChange={(event) => toggle("discoverable", event.target.checked)} /> {t("Include my profile in people search")}</label>

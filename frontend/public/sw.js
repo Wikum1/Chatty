@@ -1,4 +1,4 @@
-const version = "2";
+const version = "3";
 const publicCache = "chatty-pwa-public-" + version;
 const assetCache = "chatty-pwa-assets-" + version;
 const shellCache = "chatty-pwa-shell-" + version;
@@ -116,4 +116,108 @@ self.addEventListener("fetch", (event) => {
   if (request.mode === "navigate") event.respondWith(navigate(request));
   else if (!target.search && publicPaths.includes(target.pathname)) event.respondWith(publicFile(request));
   else if (!target.search && staticAsset.test(target.pathname)) event.respondWith(staticFile(request));
+});
+
+async function pushDevice(markForSync = false) {
+  const db = await new Promise((resolve, reject) => {
+    const request = indexedDB.open("chatty-push-device", 1);
+    request.onupgradeneeded = () => request.result.createObjectStore("device");
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  try {
+    return await new Promise((resolve, reject) => {
+      const transaction = db.transaction("device", markForSync ? "readwrite" : "readonly");
+      const store = transaction.objectStore("device");
+      const action = store.get("active");
+      if (markForSync) action.onsuccess = () => {
+        if (action.result) store.put({ ...action.result, needsSync: true }, "active");
+      };
+      transaction.oncomplete = () => resolve(action.result);
+      transaction.onerror = transaction.onabort = () => reject(transaction.error);
+    });
+  } finally { db.close(); }
+}
+
+function validPush(payload) {
+  return payload && Number.isSafeInteger(payload.chatId) && payload.chatId > 0 && payload.chatId <= 2147483647 &&
+    Number.isFinite(payload.expires) && payload.expires > Date.now() &&
+    typeof payload.subscription === "string" && /^[a-f0-9-]{36}$/i.test(payload.subscription) && ["message", "call"].includes(payload.kind);
+}
+
+function pushNotificationTag(payload, owner) {
+  if (payload.kind === "message" && Number.isSafeInteger(payload.messageId) && payload.messageId > 0) {
+    return `chatty:${owner}:${payload.messageId}`;
+  }
+  if (payload.kind === "call" && typeof payload.callId === "string" && /^[a-f0-9-]{36}$/i.test(payload.callId)) {
+    return `chatty:call:${owner}:${payload.callId}`;
+  }
+  // Keep deliveries queued by an older backend usable during rollout.
+  return "chatty-push:" + payload.kind + ":" + payload.chatId;
+}
+
+self.addEventListener("push", (event) => {
+  event.waitUntil((async () => {
+    const payload = event.data?.json();
+    if (!validPush(payload)) return;
+    const device = await pushDevice();
+    if (device?.id !== payload.subscription || !Number.isSafeInteger(device.owner) || device.owner <= 0) return;
+    const call = payload.kind === "call";
+    const title = call ? (payload.title === "Incoming Chatty group call" ? payload.title : "Incoming Chatty call") : "New Chatty message";
+    const body = typeof payload.body === "string" ? [...payload.body].slice(0, 160).join("") :
+      call ? "Open Chatty to answer." : "Open Chatty to read your message.";
+    const tag = pushNotificationTag(payload, device.owner);
+    const show = async () => {
+      const [existing] = await self.registration.getNotifications({ tag });
+      const updatePreview = !call && payload.preview === true && existing?.data?.socketUserId === device.owner;
+      if (payload.expires <= Date.now() || (existing && !updatePreview)) return;
+      await self.registration.showNotification(title, {
+        body, tag, renotify: false, silent: updatePreview ? true : undefined, requireInteraction: call,
+        icon: "/icons/chatty-192.png", badge: "/icons/chatty-favicon-64.png",
+        data: { chatId: payload.chatId, kind: payload.kind, subscription: payload.subscription }
+      });
+    };
+    if (self.navigator.locks) await self.navigator.locks.request(tag, show);
+    else await show();
+  })().catch(() => {}));
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  event.waitUntil((async () => {
+    const device = await pushDevice().catch(() => undefined);
+    const data = event.notification.data;
+    const destination = new URL("/chat", self.location.origin);
+    const fromSocket = Number.isSafeInteger(data?.socketUserId);
+    const matchingDevice = device && (fromSocket ? device.owner === data.socketUserId : data?.subscription === device.id);
+    if (matchingDevice && Number.isSafeInteger(data.chatId) && data.chatId > 0 &&
+      data.chatId <= 2147483647 && ["message", "call"].includes(data.kind)) {
+      destination.searchParams.set("open", String(data.chatId));
+      destination.searchParams.set("via", data.kind);
+    }
+    const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    const windowClient = windows.find((client) => new URL(client.url).origin === self.location.origin);
+    if (windowClient) {
+      try {
+        if (fromSocket && !destination.search) { await windowClient.focus(); return; }
+        const moved = await windowClient.navigate(destination.href);
+        if (moved) { await moved.focus(); return; }
+      } catch {}
+    }
+    await self.clients.openWindow(destination.href);
+  })());
+});
+
+self.addEventListener("pushsubscriptionchange", (event) => {
+  event.waitUntil((async () => {
+    // Keep the registration and its preferences until an authenticated page can reconcile it.
+    const device = await pushDevice(true).catch(() => undefined);
+    if (!device) return;
+    const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    for (const client of windows) {
+      if (new URL(client.url).origin === self.location.origin) {
+        client.postMessage({ type: "CHATTY_PUSH_SUBSCRIPTION_CHANGED" });
+      }
+    }
+  })());
 });

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Socket } from "socket.io-client";
 import { useTheme } from "@/contexts/ThemeContext";
 import { apiFetch } from "@/lib/api";
+import { showMessageNotification } from "@/lib/message-notification";
 import { playNotificationSound, readNotificationSound } from "@/lib/notification-sound";
 import type { AccountPreferences, Chat, Message } from "@/lib/types";
 
@@ -57,14 +58,10 @@ export function useNotifications(userId: number | undefined, socket: Socket | nu
       const membership = chats.find((item) => item.id === message.chatId)?.members.find((member) => member.userId === userId);
       if (!membership || membership.isMuted || !preferences ||
         (document.visibilityState === "visible" && document.hasFocus() && selectedChatId === message.chatId)) return;
-      const tag = "chatty:" + userId + ":" + message.id;
       if (preferences.browserNotifications && typeof Notification !== "undefined" &&
         Notification.permission === "granted" && (document.hidden || !document.hasFocus())) {
-        try {
-          const body = t(message.mentions?.some((mention) => mention.userId === userId) ? "You were mentioned in a group" : "You received a message");
-          const notice = new Notification("Chatty", { body, tag, silent: true });
-          notice.onclick = () => { window.focus(); notice.close(); };
-        } catch {}
+        const body = t(message.mentions?.some((mention) => mention.userId === userId) ? "You were mentioned in a group" : "You received a message");
+        void showMessageNotification(userId, message.chatId, message.id, body, controller.signal).catch(() => {});
       }
       const context = audio.current;
       if (preferences.notificationSounds && context?.state === "running") {

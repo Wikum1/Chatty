@@ -4,10 +4,13 @@ import { useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { ApiRequestError, apiFetch, getToken, sessionEndedEvent, updateMediaSession } from "@/lib/api";
 import { clearQueuedMessages } from "@/lib/messageQueue";
+import { clearPushDevice } from "@/lib/push-device";
 import { clearOfflineAccount, offlineEnabled, offlinePreferenceKey, offlinePreferencesEvent, rememberIdentity,
   restoreIdentity, setOfflineEnabled, tokenExpiry, tokenOwner } from "@/lib/offline-store";
 import type { User } from "@/lib/types";
 import { contactQuery, readContactLink } from "@/lib/contact-link";
+import { notificationQuery } from "@/lib/notification-link";
+import { useToast } from "./ToastContext";
 
 type AuthContextValue = {
   user: User | null;
@@ -27,6 +30,7 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const router = useRouter();
+  const notify = useToast();
   const [user, setUser] = useState<User | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -44,7 +48,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(null);
     setMediaToken(null);
     setOfflineSession(false);
-    if (owner) await Promise.all([clearOfflineAccount(owner, existing), clearQueuedMessages(owner)]);
+    if (owner) await Promise.all([clearOfflineAccount(owner, existing), clearQueuedMessages(owner), clearPushDevice(owner).catch(() => {})]);
   }, []);
 
   useEffect(() => {
@@ -208,7 +212,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setToken(data.token);
     setUser(data.user);
     setOfflineSession(false);
-    router.push("/chat" + contactQuery(readContactLink(window.location.search)));
+    router.push("/chat" + (notificationQuery(window.location.search) || contactQuery(readContactLink(window.location.search))));
   }, [router]);
 
   const register = useCallback(async (name: string, email: string, password: string) => {
@@ -221,19 +225,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setToken(data.token);
     setUser(data.user);
     setOfflineSession(false);
-    router.push("/chat" + contactQuery(readContactLink(window.location.search)));
+    router.push("/chat" + (notificationQuery(window.location.search) || contactQuery(readContactLink(window.location.search))));
   }, [router]);
 
   const logout = useCallback(async () => {
-    const revoke = token && navigator.onLine
-      ? updateMediaSession(token, "DELETE", AbortSignal.timeout(5000)).catch(() => {})
-      : Promise.resolve();
+    if (!token || getToken() !== token) return;
+    const offline = !navigator.onLine;
+    if (!offline) {
+      try {
+        await updateMediaSession(token, "DELETE", AbortSignal.timeout(5000));
+      } catch (cause) {
+        throw new Error("Could not confirm sign-out with the server. Try again.", { cause });
+      }
+    }
+    if (getToken() !== token) return;
     try { await clearSession(); }
     finally {
-      await revoke;
+      if (offline) notify("Signed out on this browser only. The server session may still be active.");
       router.push("/login");
     }
-  }, [clearSession, router, token]);
+  }, [clearSession, notify, router, token]);
 
   const mediaReady = Boolean(userId && token && mediaToken === token);
   const value = useMemo(

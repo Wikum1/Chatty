@@ -23,6 +23,8 @@ import { CommunitiesDialog } from "./CommunitiesDialog";
 import { ChatFoldersDialog, useChatFolders } from "./ChatFoldersDialog";
 import { ChatBackupsDialog } from "./ChatBackupsDialog";
 import { contactQuery, readContactLink } from "@/lib/contact-link";
+import { lookupCallWhenConnected, notificationQuery, readNotificationLink } from "@/lib/notification-link";
+import { syncPushDevice } from "@/lib/push-device";
 import { ConversationDetails, GroupDialog, ProfileDialog, type ProfileFields } from "./WorkspaceDialogs";
 import { useChatDraft } from "./useChatDraft";
 import { useChatTimeline } from "./useChatTimeline";
@@ -72,6 +74,8 @@ export function ChatLayout() {
   const lastTypingAt = useRef(0);
   const pendingDrafts = useRef(new Set<number>());
   const viewedChatRef = useRef<number | undefined>(undefined);
+  const pendingNotificationRef = useRef<ReturnType<typeof readNotificationLink>>(null);
+  const [pendingGroupCall, setPendingGroupCall] = useState<{ chatId: number; token: string } | null>(null);
   const selectedChatId = selectedChat?.id;
   const preferences = chatPreferences?.id === selectedChatId ? chatPreferences?.value ?? null : null;
   const notifications = useNotifications(user?.id, socket, chats, selectedChatId);
@@ -100,13 +104,40 @@ export function ChatLayout() {
   useEffect(() => {
     if (isLoading) return;
     const link = readContactLink(window.location.search);
-    if (!user) router.replace("/login" + contactQuery(link));
-    else if (link) {
-      setContactLink(link);
-      setDialog("contacts");
+    const notice = readNotificationLink(window.location.search);
+    if (!user) router.replace("/login" + (notificationQuery(window.location.search) || contactQuery(link)));
+    else if (link || notice) {
+      if (notice) pendingNotificationRef.current = notice;
+      if (link) {
+        setContactLink(link);
+        setDialog("contacts");
+      }
       window.history.replaceState(window.history.state, "", window.location.pathname);
     }
   }, [isLoading, user, router]);
+
+  useEffect(() => {
+    if (!userId || !token || offlineSession) return;
+    const controller = new AbortController();
+    const sync = () => {
+      void syncPushDevice(userId, AbortSignal.any([controller.signal, AbortSignal.timeout(10000)])).catch(() => {});
+    };
+    const onWorkerMessage = (event: MessageEvent) => {
+      if (event.data?.type === "CHATTY_PUSH_SUBSCRIPTION_CHANGED") sync();
+    };
+    sync();
+    socket?.on("connect", sync);
+    window.addEventListener("online", sync);
+    navigator.serviceWorker?.addEventListener("message", onWorkerMessage);
+    navigator.serviceWorker?.addEventListener("controllerchange", sync);
+    return () => {
+      controller.abort();
+      socket?.off("connect", sync);
+      window.removeEventListener("online", sync);
+      navigator.serviceWorker?.removeEventListener("message", onWorkerMessage);
+      navigator.serviceWorker?.removeEventListener("controllerchange", sync);
+    };
+  }, [userId, token, offlineSession, socket]);
 
   const loadChats = useCallback(async () => {
     const session = getToken();
@@ -464,9 +495,7 @@ export function ChatLayout() {
       });
   }, [chats, user, chatFilter, folder]);
 
-  if (isLoading || !user) return <WorkspaceSkeleton />;
-
-  function openChat(chatId: number, list = chats) {
+  const openChat = useCallback((chatId: number, list: Chat[]) => {
     const chat = list.find((item) => item.id === chatId);
     if (!chat || !user) {
       setError("This conversation is no longer available.");
@@ -479,6 +508,36 @@ export function ChatLayout() {
     setSearch("");
     setDialog(null);
     selectChat(chat);
+  }, [user, setError, scheduleLoadChats, selectChat]);
+
+  useEffect(() => {
+    if (isLoading || !user || listStatus !== "ready" || !pendingNotificationRef.current) return;
+    const notice = pendingNotificationRef.current;
+    pendingNotificationRef.current = null;
+    openChat(notice.chatId, chats);
+    const target = chats.find((item) => item.id === notice.chatId);
+    setPendingGroupCall(notice.via === "call" && target?.type === "GROUP" && token ? { chatId: target.id, token } : null);
+  }, [isLoading, user, token, listStatus, chats, openChat]);
+
+  useEffect(() => {
+    if (!pendingGroupCall) return;
+    const { chatId, token: linkedToken } = pendingGroupCall;
+    if (linkedToken !== token || selectedChatId !== chatId || call || groupCall) {
+      setPendingGroupCall(null);
+      return;
+    }
+    const session = groupSession.current;
+    if (!socket || !session) return;
+    return lookupCallWhenConnected(socket, () => session.lookup(chatId), (active) => {
+      setPendingGroupCall((current) => current === pendingGroupCall ? null : current);
+      if (active && viewedChatRef.current === chatId && getToken() === linkedToken) setCallLauncher(chatId);
+    });
+  }, [pendingGroupCall, token, selectedChatId, socket, groupSession, call, groupCall]);
+
+  if (isLoading || !user) return <WorkspaceSkeleton />;
+
+  function openDialogChat(chatId: number, list = chats) {
+    openChat(chatId, list);
   }
 
   function openDetails(tab: ConversationTab) {
@@ -581,7 +640,7 @@ export function ChatLayout() {
       </aside>}
       {launchChat && !groupCall && !call && groupSession.current && <GroupCallLauncher key={launchChat.id} chat={launchChat}
         session={groupSession.current} invite={groupInvite?.chatId === launchChat.id ? groupInvite : undefined} onClose={() => setCallLauncher(null)} />}
-      {dialog === "calls" && <CallHistoryDialog user={user} onClose={() => setDialog(null)} onOpen={openChat} />}
+      {dialog === "calls" && <CallHistoryDialog user={user} onClose={() => setDialog(null)} onOpen={openDialogChat} />}
       {dialog === "assistant" && <AiAssistantDialog key={user.id} userId={user.id} initialDraft={assistantDraft}
         onMedia={() => setDialog("ai-media")} onClose={() => setDialog(null)} />}
       {dialog === "ai-media" && <AiMediaDialog onUseVoice={(value) => { setAssistantDraft(value); setDialog("assistant"); }}
@@ -589,7 +648,7 @@ export function ChatLayout() {
       {dialog === "contacts" && <ContactsDialog initialContact={contactLink} onChat={startDirectChat}
         onClose={() => { setContactLink(null); setDialog(null); }} />}
       {dialog === "communities" && <CommunitiesDialog userId={user.id} onClose={() => setDialog(null)} onOpen={async (id) => {
-        openChat(id, await loadChats());
+        openDialogChat(id, await loadChats());
       }} />}
       {dialog === "folders" && <ChatFoldersDialog directory={folderDirectory} chats={chats} userId={user.id}
         onClose={() => setDialog(null)} onSelect={(id) => { setFolderId(id); setSearch(""); setDialog(null); }} />}
@@ -598,8 +657,8 @@ export function ChatLayout() {
       {dialog === "profile" && <ProfileDialog user={user} onSave={updateProfile} onLogout={logout}
         onClose={() => setDialog(null)} onAccountSettings={() => setDialog("account")} onBackups={() => setDialog("backups")} adminAccess={adminAccess} />}
       {dialog === "account" && <AccountSettings preferences={notifications.preferences} onSave={notifications.save} onClose={() => setDialog(null)} />}
-      {dialog === "stars" && <StarredDialog chats={chats} user={user} onOpenChat={openChat} onClose={() => setDialog(null)} />}
-      {dialog === "notifications" && <NotificationCenter chats={chats} user={user} onOpen={openChat} onClose={() => setDialog(null)} />}
+      {dialog === "stars" && <StarredDialog chats={chats} user={user} onOpenChat={openDialogChat} onClose={() => setDialog(null)} />}
+      {dialog === "notifications" && <NotificationCenter chats={chats} user={user} onOpen={openDialogChat} onClose={() => setDialog(null)} />}
       {dialog === "stories" && <StoriesDialog user={user} onClose={() => setDialog(null)} />}
       {dialog === "group" && <GroupDialog onCreate={createGroup} onClose={() => setDialog(null)} />}
       {dialog === "details" && selectedChat && <ConversationDetails key={selectedChat.id}

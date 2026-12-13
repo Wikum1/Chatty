@@ -1,6 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { Server, Socket } from "socket.io";
 import { prisma } from "../prisma.js";
+import { queuePush } from "../services/web-push.js";
 import { authorizeChatAction, withChatLock } from "../services/chat-access.js";
 import { ApiError } from "../utils/api-error.js";
 import type { JwtPayload } from "../utils/jwt.js";
@@ -145,7 +146,8 @@ export function createCalling(io: Server, {
   async function start(socket: Socket, input: Identity & { chatId: number; mode: Mode }) {
     const callerId = account(socket).userId;
     if (starts(String(callerId)).retryAfter) throw new ApiError(429, "CALL_RATE_LIMITED", "Wait before placing another call");
-    return withChatLock(input.chatId, async (tx) => {
+    let target: { userId: number; expires: number } | undefined;
+    const result = await withChatLock(input.chatId, async (tx) => {
       const calleeId = (await authorizeChatAction(tx, input.chatId, callerId, true))!;
       if (shuttingDown || !socket.connected) throw notFound();
       const existing = active.get(input.id);
@@ -169,8 +171,12 @@ export function createCalling(io: Server, {
       byUser.set(calleeId, call);
       timeout(call, "missed", ringMs);
       io.to(userRoom(calleeId)).emit("call:state", snapshot(call, calleeId));
+      target = { userId: calleeId, expires: call.startedAt + ringMs };
       return { call: snapshot(call, callerId) };
     });
+    const invite = target;
+    if (invite) queuePush((delivery) => delivery.call(input.chatId, callerId, [invite.userId], input.id, invite.expires));
+    return result;
   }
 
   function accept(socket: Socket, { id, device }: Identity) {

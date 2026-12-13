@@ -11,6 +11,7 @@
     "test:attachments": "node --test test/attachments.test.mjs",
     "test:security": "node --test test/security.test.mjs",
     "test:admin": "node --test test/admin.test.mjs",
+    "test:push": "node --test test/push.test.mjs",
     "test:messaging": "node --test test/messaging.test.mjs",
     "test:advanced": "node --test test/advanced-messaging.test.mjs",
     "test:calling": "node --test test/calling.test.mjs test/group-calling.test.mjs",
@@ -31,6 +32,7 @@
     "express": "latest",
     "jsonwebtoken": "latest",
     "socket.io": "latest",
+    "web-push": "3.6.7",
     "zod": "latest"
   },
   "devDependencies": {
@@ -38,6 +40,7 @@
     "@types/express": "latest",
     "@types/jsonwebtoken": "latest",
     "@types/node": "latest",
+    "@types/web-push": "3.6.4",
     "prisma": "^6.0.0",
     "tsx": "latest",
     "typescript": "latest"

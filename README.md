@@ -395,7 +395,44 @@ Choose **Update and reload** when an application update is ready. If the server 
 - Enable **Keep recent chat history offline** under **Profile and settings** while signed in and online. Open each conversation you want to revisit. Chatty keeps up to 50 conversations and 120 previously loaded messages per conversation in IndexedDB, encrypted to the current session.
 - Use **Save for offline** in the actions for an eligible attachment up to 5 MiB. Saved media shares a browser-local allowance of 32 MiB. Use **Remove offline copy** to free it. Disappearing messages stay out of saved history and media.
 - Drafts and queued sends persist in this browser. A queued message is delivered when the network and an authorized session are available. Chatty rechecks conversation access and reconciles edits, deletions, and acknowledged sends when reconnecting.
-- Sign out to clear this account’s offline history, attachment copies, drafts, and outbox on this browser. Server-side session revocation requires access to the live logout endpoint. If the session expires, sign in again before synchronizing another offline copy.
+- Sign out to clear this account’s offline history, attachment copies, drafts, and outbox on this browser. While online, sign-out waits for the server to confirm revocation. If confirmation fails, the browser keeps the session so you can retry. Offline sign-out clears this browser and reports that the server session may still be active. If the session expires, sign in again before synchronizing another offline copy.
+
+## Web Push notifications
+
+### Schema upgrade and rollback
+
+1. Keep Web Push disabled by leaving all three VAPID settings unset. Confirm the administration update is applied and take a verified database backup. Rehearse the upgrade against a disposable copy of the M17 database.
+2. Apply `backend/prisma/updates/20261210_web_push.sql` once, then check that the resulting table, indexes, and foreign key match `backend/prisma/schema.prisma`. If DDL fails partway through, inspect the schema and reconcile it before enabling push or rerunning the update.
+3. Generate the Prisma client from the current schema and rebuild the backend. Verify logout, device revocation, password reset, MFA changes, account deletion, and suspension before enabling push. These operations support the M17 schema while push is disabled. When the push table exists, they still remove the affected subscriptions with push disabled.
+
+For rollback, unset all three VAPID settings and restart the backend instances to stop push delivery. Roll back the application first and leave the additive table in place. Keep the current account and session records so completed revocations stay effective. If the table must be removed later, back up the schema and data first, stop all application versions that use it, and verify the procedure on a disposable database. Removing the table requires users to enable push again after it is recreated.
+
+Set all three VAPID variables in `backend/.env` using a `mailto:` or `https:` contact subject and a matching P-256 keypair (for example via `npx web-push generate-vapid-keys`):
+
+```env
+CHATTY_VAPID_SUBJECT=mailto:push@example.com
+CHATTY_VAPID_PUBLIC_KEY=...
+CHATTY_VAPID_PRIVATE_KEY=...
+```
+
+- Open **Profile and settings → Account settings → Push notifications** and select **Enable push on this browser**. Each account may register up to eight active browser subscriptions, scoped to the current authenticated session.
+- **Privacy defaults**: Message previews are disabled by default (`Open Chatty to read your message.` / `Open Chatty to answer.`), and push titles stay generic without exposing sender names or chat titles to third-party push relays. Disappearing messages, attachments, and structured messages never include text excerpts even when previews are enabled.
+- **Per-account isolation and rotation**: The browser stores recovery settings in IndexedDB for the authenticated session. Signing out, revoking a session, resetting a password, changing MFA, suspending an account, or switching accounts isolates or removes the subscription. Rotation keeps the recovery record until an authenticated page can reconcile it on reconnect. The relay’s `404` or `410` removes the stale server row. A browser enrolled before recovery settings were stored needs one successful sync while its server row exists to enable automatic recovery.
+- **Safe deep links**: Selecting a push notification navigates to `/chat?open=<chatId>&via=message` or `/chat?open=<chatId>&via=call` only when the local device matches the target subscription, and preserves the destination across `/login` if authentication is required.
+
+### Delivery recovery and M19 durability
+
+The backend pages through eligible devices and gives each a first attempt before retrying transient failures. It makes at most two retries per device and respects the relay’s `Retry-After` within the notification’s remaining lifetime. Queue saturation and incomplete delivery are logged without subscription or message details. [Web Push protocol](https://www.rfc-editor.org/rfc/rfc8030.html)
+
+Queued deliveries and pending retries live in the backend process. A restart loses that work, and an overloaded process rejects new jobs once its bounded queue fills. M19 should define durable queue storage and replay of unexpired jobs, retaining recipient authorization checks and notification IDs across restarts.
+
+### Browser and OS limitations
+
+- **Android (Chrome, Edge, Firefox)**: Web Push works in supported browsers and installed PWAs over HTTPS once site notification permission is granted. Background delivery can be delayed or batched when OS battery optimization or Doze mode restricts background network access.
+- **iOS and iPadOS (Safari 16.4+)**: Web Push is only available when Chatty is installed to the Home Screen (**Share → Add to Home Screen**) and launched from that Home Screen icon. Standard Safari browser tabs do not expose `PushManager` or `Notification` for Web Push.
+- **Desktop (Windows, macOS, Linux)**: Requires a secure context (HTTPS, or `localhost` in local development) and granted browser notification permission. Delivery and wake behavior depend on OS notification settings (such as Windows Focus Assist or macOS Notification Center / Focus modes) and whether the browser or OS push service is permitted to run in the background.
+
+Run `npm run test:push` from `backend` after compiling against a disposable `CHATTY_TEST_DATABASE_URL` schema.
 
 ## Account protection
 
@@ -457,7 +494,6 @@ chat_updated
 - Image upload with Cloudinary
 - Voice message upload
 - Emoji picker package
-- Background push notifications
 - Full group chat UI modal
 - Message reply UI
 - Message reactions UI

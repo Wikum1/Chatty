@@ -5,6 +5,7 @@ import { ArrowRight, CircleAlert, Eye, EyeOff, LoaderCircle } from "lucide-react
 import { useEffect, useState, type FormEvent } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { InterfaceLanguageSelect, ThemeToggle, useTheme } from "@/contexts/ThemeContext";
+import { notificationQuery } from "@/lib/notification-link";
 import { Brand } from "./Brand";
 import { ApiRequestError } from "@/lib/api";
 import { contactQuery, readContactLink } from "@/lib/contact-link";
@@ -18,7 +19,7 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
   const [busy, setBusy] = useState(false);
   const [secondFactor, setSecondFactor] = useState(false);
   const [returnQuery, setReturnQuery] = useState("");
-  useEffect(() => setReturnQuery(contactQuery(readContactLink(window.location.search))), []);
+  useEffect(() => setReturnQuery(notificationQuery(window.location.search) || contactQuery(readContactLink(window.location.search))), []);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

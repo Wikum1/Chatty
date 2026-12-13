@@ -16,6 +16,7 @@ import { communityRouter } from "./routes/community.routes.js";
 import { folderRouter } from "./routes/folder.routes.js";
 import { stickerRouter } from "./routes/sticker.routes.js";
 import { adminRouter } from "./routes/admin.routes.js";
+import { pushRouter } from "./routes/push.routes.js";
 import { assertWritableService, readServiceStatus } from "./services/service-status.js";
 import { ApiError } from "./utils/api-error.js";
 import { rateLimit } from "./utils/rate-limit.js";
@@ -34,7 +35,8 @@ app.get("/api/service-status", async (_req, res) => res.json(await readServiceSt
 app.use("/api", async (req, _res, next) => {
   const path = req.path.toLowerCase().replace(/\/+$/, "");
   const receipts = req.method === "POST" && /^\/messages\/\d+\/(?:seen|delivered)$/.test(path);
-  if (!["GET", "HEAD", "OPTIONS"].includes(req.method) && !receipts && !maintenanceExceptions.has(path) && !/^\/admin(?:\/|$)/.test(path)) {
+  const disablePush = req.method === "DELETE" && /^\/push\/subscriptions\/[a-f0-9-]{36}$/.test(path);
+  if (!["GET", "HEAD", "OPTIONS"].includes(req.method) && !receipts && !disablePush && !maintenanceExceptions.has(path) && !/^\/admin(?:\/|$)/.test(path)) {
     await assertWritableService();
   }
   next();
@@ -47,6 +49,7 @@ app.get("/health", (_req, res) => {
   res.json({ status: "ok", app: "Chatty API" });
 });
 app.use("/api/admin", adminRouter);
+app.use("/api/push", pushRouter);
 
 app.use("/api/auth", authRouter);
 app.use("/api/users", userRouter);

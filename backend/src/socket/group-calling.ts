@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import type { Server, Socket } from "socket.io";
 import { ensureChatMember, lockActiveUsers, withChatLock } from "../services/chat-access.js";
+import { queuePush } from "../services/web-push.js";
 import { ApiError } from "../utils/api-error.js";
 import { requestBudget } from "../utils/rate-limit.js";
 import type { JwtPayload } from "../utils/jwt.js";
@@ -105,7 +106,8 @@ export function createGroupCalls(io: Server, directBusy: (id: number) => boolean
   async function begin(socket: Socket, input: Identity & { chatId: number; mode: Mode }) {
     const actorId = account(socket).userId;
     if (starts(String(actorId)).retryAfter) throw new ApiError(429, "CALL_RATE_LIMITED", "Wait before starting another group call.");
-    return withChatLock(input.chatId, async (tx) => {
+    let push: { recipients: number[]; expires: number } | undefined;
+    const answer = await withChatLock(input.chatId, async (tx) => {
       await access(tx, input.chatId, actorId);
       let room = roomByChat.get(input.chatId);
       if (room) {
@@ -132,8 +134,12 @@ export function createGroupCalls(io: Server, directBusy: (id: number) => boolean
       for (const userId of room.invited) io.to(userRoom(userId)).emit("group-call:invite", {
         id: room.id, chatId: room.chatId, mode: room.mode, openedBy: actorId
       });
+      if (room.invited.size) push = { recipients: [...room.invited], expires: room.startedAt + 35_000 };
       return result;
     });
+    const invite = push;
+    if (invite) queuePush((delivery) => delivery.call(input.chatId, actorId, invite.recipients, input.id, invite.expires, true));
+    return answer;
   }
 
   async function lookup(socket: Socket, chatId: number) {
