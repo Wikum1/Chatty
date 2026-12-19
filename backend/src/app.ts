@@ -1,5 +1,6 @@
 import cors from "cors";
 import express from "express";
+import { prisma } from "./prisma.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 import { createAiRouter } from "./routes/ai.routes.js";
 import { authRouter } from "./routes/auth.routes.js";
@@ -16,16 +17,33 @@ import { folderRouter } from "./routes/folder.routes.js";
 import { stickerRouter } from "./routes/sticker.routes.js";
 import { adminRouter } from "./routes/admin.routes.js";
 import { pushRouter } from "./routes/push.routes.js";
-import { assertWritableService, readServiceStatus } from "./services/service-status.js";
+import {
+  assertWritableService,
+  readServiceStatus,
+} from "./services/service-status.js";
 import { ApiError } from "./utils/api-error.js";
 import { rateLimit } from "./utils/rate-limit.js";
-import { checkOrigin, clientOrigin, isMutation, sessionCookie } from "./utils/http-session.js";
+import {
+  checkOrigin,
+  clientOrigin,
+  isMutation,
+  sessionCookie,
+} from "./utils/http-session.js";
 
 export const app = express();
-const maintenanceExceptions = new Set(["/media/session", "/reports", "/auth/login", "/auth/logout", "/auth/password/request",
-  "/auth/password/reset", "/auth/email/request", "/auth/email/verify"]);
+const maintenanceExceptions = new Set([
+  "/media/session",
+  "/reports",
+  "/auth/login",
+  "/auth/logout",
+  "/auth/password/request",
+  "/auth/password/reset",
+  "/auth/email/request",
+  "/auth/email/verify",
+]);
 
-if (process.env.TRUSTED_PROXY) app.set("trust proxy", process.env.TRUSTED_PROXY);
+if (process.env.TRUSTED_PROXY)
+  app.set("trust proxy", process.env.TRUSTED_PROXY);
 app.use("/api", (req, _res, next) => {
   checkOrigin(req, isMutation(req.method) && sessionCookie(req) !== undefined);
   next();
@@ -35,12 +53,23 @@ app.use("/api", rateLimit(1200, 60000), (_req, res, next) => {
   res.set("Cache-Control", "private, no-store");
   next();
 });
-app.get("/api/service-status", async (_req, res) => res.json(await readServiceStatus()));
+app.get("/api/service-status", async (_req, res) =>
+  res.json(await readServiceStatus()),
+);
 app.use("/api", async (req, _res, next) => {
   const path = req.path.toLowerCase().replace(/\/+$/, "");
-  const receipts = req.method === "POST" && /^\/messages\/\d+\/(?:seen|delivered)$/.test(path);
-  const disablePush = req.method === "DELETE" && /^\/push\/subscriptions\/[a-f0-9-]{36}$/.test(path);
-  if (!["GET", "HEAD", "OPTIONS"].includes(req.method) && !receipts && !disablePush && !maintenanceExceptions.has(path) && !/^\/admin(?:\/|$)/.test(path)) {
+  const receipts =
+    req.method === "POST" && /^\/messages\/\d+\/(?:seen|delivered)$/.test(path);
+  const disablePush =
+    req.method === "DELETE" &&
+    /^\/push\/subscriptions\/[a-f0-9-]{36}$/.test(path);
+  if (
+    !["GET", "HEAD", "OPTIONS"].includes(req.method) &&
+    !receipts &&
+    !disablePush &&
+    !maintenanceExceptions.has(path) &&
+    !/^\/admin(?:\/|$)/.test(path)
+  ) {
     await assertWritableService();
   }
   next();
@@ -51,6 +80,23 @@ app.use("/api", express.json({ limit: "128kb", inflate: false }));
 
 app.get("/health", (_req, res) => {
   res.json({ status: "ok", app: "Chatty API" });
+});
+app.get("/ready", async (_req, res) => {
+  res.set("Cache-Control", "no-store");
+
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+
+    res.status(200).json({
+      status: "ready",
+      database: "connected",
+    });
+  } catch {
+    res.status(503).json({
+      status: "not_ready",
+      database: "unavailable",
+    });
+  }
 });
 app.use("/api/admin", adminRouter);
 app.use("/api/push", pushRouter);
@@ -67,5 +113,7 @@ app.use("/api/communities", communityRouter);
 app.use("/api/folders", folderRouter);
 app.use("/api/stickers", stickerRouter);
 
-app.use("/api", (_req, _res, next) => next(new ApiError(404, "NOT_FOUND", "Route not found")));
+app.use("/api", (_req, _res, next) =>
+  next(new ApiError(404, "NOT_FOUND", "Route not found")),
+);
 app.use(errorHandler);

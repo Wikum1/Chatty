@@ -7,19 +7,98 @@ import { startMessageMaintenance } from "./services/scheduled-messages.service.j
 
 const server = http.createServer(app);
 const io = initSocket(server);
-const stopMaintenance = startMessageMaintenance();
 
-server.listen(config.port, () => {
-  console.log(`Chatty API running on http://localhost:${config.port}`);
-});
+let stopMaintenance: ReturnType<typeof startMessageMaintenance> | undefined;
 
-async function shutdown() {
-  await stopMaintenance();
-  await io.drainCalls();
-  await io.close();
-  await io.drainPresence();
-  await prisma.$disconnect();
+let isShuttingDown = false;
+
+const SHUTDOWN_TIMEOUT = 15000;
+
+async function shutdown(reason: string, exitCode = 0) {
+  if (isShuttingDown) return;
+
+  isShuttingDown = true;
+
+  console.log(`[Chatty] Shutting down: ${reason}`);
+
+  const timeout = setTimeout(() => {
+    console.error("[Chatty] Shutdown timed out");
+    process.exit(1);
+  }, SHUTDOWN_TIMEOUT);
+
+  timeout.unref();
+
+  let failed = false;
+
+  async function cleanup(
+    name: string,
+    action: () => unknown | Promise<unknown>,
+  ) {
+    try {
+      await action();
+    } catch {
+      failed = true;
+      console.error(`[Chatty] Cleanup failed: ${name}`);
+    }
+  }
+
+  await cleanup("Message maintenance", async () => {
+    if (stopMaintenance) {
+      await stopMaintenance();
+    }
+  });
+
+  await cleanup("Active calls", () => io.drainCalls());
+  await cleanup("Socket.IO", () => io.close());
+  await cleanup("Presence", () => io.drainPresence());
+  await cleanup("Database", () => prisma.$disconnect());
+
+  process.exitCode = failed ? 1 : exitCode;
+
+  if (failed) {
+    console.error("[Chatty] Shutdown completed with errors");
+  } else {
+    console.log("[Chatty] Shutdown completed");
+  }
 }
 
-process.once("SIGINT", shutdown);
-process.once("SIGTERM", shutdown);
+async function bootstrap() {
+  try {
+    await prisma.$connect();
+
+    console.log("[Chatty] Database connected");
+
+    if (isShuttingDown) return;
+
+    server.listen(config.port, () => {
+      stopMaintenance = startMessageMaintenance();
+
+      console.log(`[Chatty] API running on port ${config.port}`);
+
+      console.log(
+        `[Chatty] Environment: ${
+          config.isProduction ? "production" : "development"
+        }`,
+      );
+    });
+  } catch {
+    console.error("[Chatty] Server startup failed");
+    await shutdown("Startup failure", 1);
+  }
+}
+
+server.on("error", (error: NodeJS.ErrnoException) => {
+  console.error(`[Chatty] HTTP server error: ${error.code || "UNKNOWN"}`);
+
+  void shutdown("HTTP server failure", 1);
+});
+
+process.once("SIGINT", () => {
+  void shutdown("SIGINT");
+});
+
+process.once("SIGTERM", () => {
+  void shutdown("SIGTERM");
+});
+
+void bootstrap();
