@@ -1,3 +1,4 @@
+import { fixtureHeaders, fixtureJson, fixtureSocket } from "./browser-session-fixture.mjs";
 import assert from "node:assert/strict";
 import { createECDH, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -97,11 +98,10 @@ test("Web Push validates VAPID/endpoints, enforces isolation and rotation, and d
     const response = await fetch(base + "/api" + path, {
       method,
       signal: AbortSignal.timeout(12000),
-      headers: { "Content-Type": "application/json", ...(actor && { Authorization: "Bearer " + actor.token }) },
+      headers: { "Content-Type": "application/json", ...fixtureHeaders(actor?.token) },
       body: body && JSON.stringify(body)
     });
-    const text = await response.text();
-    const data = text ? JSON.parse(text) : null;
+    const data = response.status === 204 ? null : await fixtureJson(response);
     assert.equal(response.status, status, method + " " + path + " " + (data?.code ?? ""));
     return data;
   }
@@ -112,7 +112,7 @@ test("Web Push validates VAPID/endpoints, enforces isolation and rotation, and d
   }
 
   async function socketFor(actor) {
-    const socket = connect(base, { auth: { token: actor.token }, autoConnect: false, forceNew: true, reconnection: false });
+    const socket = connect(base, { ...fixtureSocket(actor.token), autoConnect: false, forceNew: true, reconnection: false });
     sockets.push(socket);
     const ready = event(socket, "connect");
     socket.connect();

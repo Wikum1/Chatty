@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Socket } from "socket.io-client";
-import { ApiRequestError, apiFetch, getToken } from "@/lib/api";
+import { ApiRequestError, apiFetch, getSessionId } from "@/lib/api";
 import { forgetOfflineMedia, refreshCachedMessage, rememberHistory, restoreHistory } from "@/lib/offline-store";
 import type { Message } from "@/lib/types";
 
@@ -72,7 +72,7 @@ export function useChatTimeline({
   }, [offlineHistory, refreshView]);
 
   const merge = useCallback((history: History, messages: Message[]) => {
-    if (current.current !== history || history.controller.signal.aborted || getToken() !== history.token) return;
+    if (current.current !== history || history.controller.signal.aborted || getSessionId() !== history.token) return;
     let changed = false;
     for (const message of messages) {
       if (message.chatId !== history.chatId) continue;
@@ -91,7 +91,7 @@ export function useChatTimeline({
   }, [merge]);
 
   const noteDelivered = useCallback((messages: Message[]) => {
-    if (!userId || !token || getToken() !== token) return;
+    if (!userId || !token || getSessionId() !== token) return;
     const batches = new Map<number, number[]>();
     for (const message of messages) {
       if (message.deletedForEveryone || message.senderId === userId ||
@@ -107,7 +107,7 @@ export function useChatTimeline({
     if (!userId || !token) return;
     const controller = new AbortController();
     const reports = new Map<number, Report>();
-    const active = () => !controller.signal.aborted && getToken() === token;
+    const active = () => !controller.signal.aborted && getSessionId() === token;
     let timer: ReturnType<typeof setTimeout>;
     let running = false;
 
@@ -182,7 +182,7 @@ export function useChatTimeline({
 
   const reportVisible = useCallback((messages: Message[]) => {
     const history = current.current;
-    if (!history || !userId || getToken() !== history.token ||
+    if (!history || !userId || getSessionId() !== history.token ||
       document.visibilityState !== "visible" || !document.hasFocus()) return;
     const unseen = messages.map(getLatestMessage).filter((message) => {
       return message.chatId === history.chatId && !message.deletedForEveryone && message.senderId !== userId &&
@@ -194,7 +194,7 @@ export function useChatTimeline({
   useEffect(() => {
     if (!socket) return;
     function cacheChanged(message: Message) {
-      if (!settings.current || !token || !userId || getToken() !== token) return;
+      if (!settings.current || !token || !userId || getSessionId() !== token) return;
       if (current.current?.chatId !== message.chatId) {
         void refreshCachedMessage({ id: userId, token }, message).catch(() => {});
       } else if (message.deletedForEveryone || message.expiresAt) {
@@ -230,7 +230,7 @@ export function useChatTimeline({
 
   const loadOlder = useCallback(async () => {
     const history = current.current;
-    if (!history || !history.before || history.loadingOlder || getToken() !== history.token) return;
+    if (!history || !history.before || history.loadingOlder || getSessionId() !== history.token) return;
     history.loadingOlder = true;
     refreshView(history);
     try {
@@ -259,7 +259,7 @@ export function useChatTimeline({
     };
     current.current = history;
     refreshView(history);
-    const active = () => current.current === history && !history.controller.signal.aborted && getToken() === token;
+    const active = () => current.current === history && !history.controller.signal.aborted && getSessionId() === token;
     let denied = false;
 
     async function restore() {

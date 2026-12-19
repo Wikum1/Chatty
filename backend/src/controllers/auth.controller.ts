@@ -7,6 +7,7 @@ import { disconnectSession, emitToUser } from "../socket/realtime.js";
 import { ApiError } from "../utils/api-error.js";
 import { requestBudget } from "../utils/rate-limit.js";
 import { lockAccount, verifySecondFactor } from "../services/account-mfa.js";
+import { browserSessionId, checkOrigin, checkSessionEntry, clearSessionCookie, csrfToken, setSessionCookie } from "../utils/http-session.js";
 
 const loginBudget = requestBudget(25, 15 * 60 * 1000);
 const dummyHash = bcrypt.hash("chatty-placeholder-login-comparison", 10);
@@ -44,6 +45,7 @@ function presentAccount<T extends { id: number; coverAttachmentId: string | null
 }
 
 export async function register(req: Request, res: Response) {
+  checkSessionEntry(req);
   const data = registerSchema.parse(req.body);
 
   const existingUser = await prisma.user.findUnique({ where: { email: data.email } });
@@ -58,11 +60,14 @@ export async function register(req: Request, res: Response) {
   });
 
   const token = signToken({ userId: user.id, version: 0 });
-  await trackSession(verifyToken(token), req.get("User-Agent"));
-  return res.status(201).json({ user: presentAccount(user), token });
+  const session = verifyToken(token);
+  await trackSession(session, req.get("User-Agent"));
+  setSessionCookie(req, res, token, session);
+  return res.status(201).json({ user: presentAccount(user), sessionId: browserSessionId(session) });
 }
 
 export async function login(req: Request, res: Response) {
+  checkSessionEntry(req);
   const data = loginSchema.parse(req.body);
   const limit = loginBudget(data.email.toLowerCase());
   if (limit.retryAfter) {
@@ -95,8 +100,10 @@ export async function login(req: Request, res: Response) {
     return { token, notice: newBrowser && account.securityAlerts ? event : null };
   });
   if (notice) emitToUser(user.id, "account:login-alert", notice);
+  const session = verifyToken(token);
+  setSessionCookie(req, res, token, session);
   const { password: _password, ...safeUser } = user;
-  return res.json({ user: presentAccount(safeUser), token });
+  return res.json({ user: presentAccount(safeUser), sessionId: browserSessionId(session) });
 }
 
 export async function me(req: Request, res: Response) {
@@ -106,13 +113,22 @@ export async function me(req: Request, res: Response) {
   });
   if (!user) throw new ApiError(401, "INVALID_SESSION", "Invalid or expired session");
 
-  return res.json({ user: presentAccount(user) });
+  return res.json({ user: presentAccount(user), sessionId: browserSessionId(req.user!) });
 }
 
 export async function logout(req: Request, res: Response) {
   await revokeSession(req.user!);
   disconnectSession(req.user!.sessionHash);
+  clearSessionCookie(res);
   return res.status(204).end();
+}
+
+export function sessionCsrf(req: Request, res: Response) {
+  checkOrigin(req);
+  res.set("Cache-Control", "private, no-store").json({
+    csrfToken: csrfToken(req.user!),
+    sessionId: browserSessionId(req.user!)
+  });
 }
 
 export async function sessionList(req: Request, res: Response) {

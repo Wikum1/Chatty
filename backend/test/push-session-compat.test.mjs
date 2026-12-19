@@ -1,3 +1,4 @@
+import { fixtureHeaders, fixtureJson } from "./browser-session-fixture.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -42,11 +43,11 @@ test("device revocation and media logout work with push disabled on M17 and M18 
     const response = await fetch(base + path, {
       method,
       headers: { "Content-Type": "application/json", Origin: process.env.CLIENT_URL, "X-Chatty-Media": "1",
-        ...(token && { Authorization: `Bearer ${token}` }) },
+        ...fixtureHeaders(token) },
       body: body === undefined ? undefined : JSON.stringify(body)
     });
     assert.equal(response.status, status, `${method} ${path}`);
-    return status === 204 ? undefined : response.json();
+    return status === 204 ? undefined : fixtureJson(response);
   }
 
   const credentials = { email: `${randomUUID()}@fixture.test`, password: randomUUID() };

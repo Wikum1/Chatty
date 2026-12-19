@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useSocket } from "@/contexts/SocketContext";
-import { apiFetch, getToken, uploadChatFile } from "@/lib/api";
+import { apiFetch, getSessionId, uploadChatFile } from "@/lib/api";
 
 type Sticker = { id: number; label: string; attachmentId: string; url: string };
 type Pack = { id: number; name: string; stickers: Sticker[] };
@@ -20,14 +20,14 @@ export function StickerPacks({ onSend }: { onSend: (sticker: Sticker) => Promise
   const pack = packs?.find((pack) => pack.id === id);
 
   const load = useCallback(async (signal?: AbortSignal) => {
-    const token = getToken();
+    const token = getSessionId();
     try {
       const data = await apiFetch<{ packs: Pack[] }>("/stickers", {
         signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10000)]) : AbortSignal.timeout(10000)
       });
-      if (!signal?.aborted && getToken() === token) setPacks(data.packs);
+      if (!signal?.aborted && getSessionId() === token) setPacks(data.packs);
     } catch (cause) {
-      if (!signal?.aborted && getToken() === token) setError(cause instanceof Error ? cause.message : "Could not load sticker packs.");
+      if (!signal?.aborted && getSessionId() === token) setError(cause instanceof Error ? cause.message : "Could not load sticker packs.");
     }
   }, []);
 
@@ -70,9 +70,9 @@ export function StickerPacks({ onSend }: { onSend: (sticker: Sticker) => Promise
     if (!pack || !(image instanceof File) || !image.size) return;
     void change(async () => {
       if (image.size > 2 * 1024 * 1024) throw Error("Sticker images must be 2 MiB or smaller.");
-      const token = getToken();
+      const token = getSessionId();
       const { file } = await uploadChatFile(image, "media", AbortSignal.timeout(20000));
-      if (!token || getToken() !== token) throw Error("Your session changed.");
+      if (!token || getSessionId() !== token) throw Error("Your session changed.");
       await apiFetch("/stickers/" + pack.id, { method: "POST", body: JSON.stringify({ attachmentId: file.id, label: data.get("label") }),
         signal: AbortSignal.timeout(10000) });
       form.reset();

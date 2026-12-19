@@ -1,3 +1,4 @@
+import { fixtureHeaders, fixtureJson } from "./browser-session-fixture.mjs";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -20,11 +21,11 @@ test("unique usernames and contact requests enforce privacy and mutual consent",
   });
   async function api(path, { token, body, method = body ? "POST" : "GET", status = 200 } = {}) {
     const response = await fetch(`http://127.0.0.1:${server.address().port}/api${path}`, {
-      method, signal: AbortSignal.timeout(7500), headers: { "Content-Type": "application/json", ...(token && { Authorization: `Bearer ${token}` }) },
+      method, signal: AbortSignal.timeout(7500), headers: { "Content-Type": "application/json", ...fixtureHeaders(token) },
       body: body && JSON.stringify(body)
     });
     assert.equal(response.status, status, path);
-    return status === 204 ? null : response.json();
+    return status === 204 ? null : fixtureJson(response);
   }
   const account = (name) => api("/auth/register", { body: { name, email: randomUUID() + "@fixture.test", password: randomUUID() }, status: 201 });
   const [alice, bob, outsider] = await Promise.all(["Alice", "Bob", "Outsider"].map(account));

@@ -3,7 +3,7 @@ import { Router, type CookieOptions, type Request } from "express";
 import { config } from "../config.js";
 import { downloadAttachment, serveStoredAttachment } from "../controllers/attachment.controller.js";
 import { requireAuth } from "../middleware/auth.js";
-import { assertSessionActive, revokeSession } from "../utils/jwt.js";
+import { assertSessionActive, revokeSession, verifyToken } from "../utils/jwt.js";
 import { disconnectSession } from "../socket/realtime.js";
 import { ApiError } from "../utils/api-error.js";
 import { rateLimit } from "../utils/rate-limit.js";
@@ -11,6 +11,7 @@ import { pathId } from "../utils/request-input.js";
 import { prisma } from "../prisma.js";
 import { storedAttachmentFields } from "../services/attachment-storage.js";
 import { canViewStories } from "../services/story-access.js";
+import { clearSessionCookie, sessionCookie } from "../utils/http-session.js";
 
 const origin = new URL(config.clientUrl);
 const secure = origin.protocol === "https:";
@@ -102,12 +103,19 @@ mediaRouter.delete("/session", requireAuth, async (req, res) => {
   if (previousId) removeSession(previousId);
   const id = getSessionId(req);
   if (id) removeSession(id);
+  clearSessionCookie(res);
   return res.clearCookie(cookieName, cookieOptions).status(204).end();
 });
 
 async function verifiedMediaUser(req: Request) {
   const session = getSession(getSessionId(req));
   if (!session) throw new ApiError(401, "INVALID_SESSION", "Media session required");
+  const cookie = sessionCookie(req);
+  try {
+    if (!cookie || verifyToken(cookie).sessionHash !== session.bearerId) throw new Error("Media session mismatch");
+  } catch {
+    throw new ApiError(401, "INVALID_SESSION", "Media session required");
+  }
   await assertSessionActive({ userId: session.userId, sessionHash: session.bearerId, exp: session.exp, version: session.version });
   return session.userId;
 }

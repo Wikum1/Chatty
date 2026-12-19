@@ -1,4 +1,4 @@
-import { apiFetch, ApiRequestError, getToken } from "./api";
+import { apiFetch, ApiRequestError, getSessionId } from "./api";
 
 export type PushPreferences = { messages: boolean; calls: boolean; previews: boolean };
 export type PushSubscriptionRecord = PushPreferences & { id: string; endpointHash?: string };
@@ -53,7 +53,7 @@ async function writePushDevice(device: PushDevice, token: string, previous?: Pus
       let written = false;
       request.onsuccess = () => {
         const current = request.result as PushDevice | undefined;
-        if (getToken() !== token || (previous && (current?.owner !== previous.owner || current.id !== previous.id))) {
+        if (getSessionId() !== token || (previous && (current?.owner !== previous.owner || current.id !== previous.id))) {
           transaction.abort();
           return;
         }
@@ -145,12 +145,12 @@ export async function syncPushDevice(userId: number, signal = AbortSignal.timeou
     typeof PushManager === "undefined" || typeof Notification === "undefined" || !navigator.onLine) {
     return null;
   }
-  const token = getToken();
+  const token = getSessionId();
   if (!token) return null;
   return withPushDeviceLock(signal, async () => {
     function checkSession() {
       signal.throwIfAborted();
-      if (getToken() !== token) throw new DOMException("The account changed", "AbortError");
+      if (getSessionId() !== token) throw new DOMException("The account changed", "AbortError");
     }
     checkSession();
     const device = await readPushDevice();
@@ -175,12 +175,12 @@ export async function syncPushDevice(userId: number, signal = AbortSignal.timeou
       return null;
     }
 
-    const preferences = serverSub ? preferencesOf(serverSub) : device.sessionHash === sessionHash ? device.preferences : undefined;
+    const preferences = serverSub ? preferencesOf(serverSub) : device.preferences;
     if (!preferences) return null;
     const endpointHash = serverSub?.endpointHash ?? device.endpointHash;
     const browserHash = existing ? await endpointDigest(existing.endpoint) : undefined;
     const replaceEndpoint = !existing || !matchingPushKey(existing, publicKey) ||
-      (!serverSub && (!endpointHash || browserHash === endpointHash));
+      (!serverSub && device.sessionHash === sessionHash && (!endpointHash || browserHash === endpointHash));
     if (serverSub && !replaceEndpoint && !device.needsSync && browserHash === endpointHash) {
       // Backfill recovery data for browsers enrolled before preference snapshots were stored.
       checkSession();
@@ -194,7 +194,7 @@ export async function syncPushDevice(userId: number, signal = AbortSignal.timeou
     if (replaceEndpoint && existing) await existing.unsubscribe();
     checkSession();
     const current = replaceEndpoint ? await worker.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: pushApplicationKey(publicKey) }) : existing;
-    if (!serverSub && endpointHash && await endpointDigest(current.endpoint) === endpointHash) {
+    if (!serverSub && replaceEndpoint && endpointHash && await endpointDigest(current.endpoint) === endpointHash) {
       throw new Error("The browser returned the expired push subscription. Try again after reconnecting.");
     }
     checkSession();

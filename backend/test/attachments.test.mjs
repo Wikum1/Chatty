@@ -1,3 +1,4 @@
+import { fixtureHeaders, fixtureJson, fixtureSocket, mediaCookieHeader } from "./browser-session-fixture.mjs";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -77,7 +78,7 @@ test("attachments over HTTP and normal Socket.IO messaging", { timeout: 90000 },
       method,
       signal: AbortSignal.timeout(15000),
       headers: {
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...fixtureHeaders(token),
         ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
         ...headers
       },
@@ -91,7 +92,7 @@ test("attachments over HTTP and normal Socket.IO messaging", { timeout: 90000 },
       body: { name, email: `${randomUUID()}@chatty.test`, password: randomUUID() }
     });
     assert.equal(response.status, 201);
-    return response.json();
+    return fixtureJson(response);
   }
 
   const alice = await register("Attachment sender");
@@ -112,7 +113,7 @@ test("attachments over HTTP and normal Socket.IO messaging", { timeout: 90000 },
     const response = await mediaSession(token);
     assert.equal(response.status, 204);
     const cookie = response.headers.get("set-cookie");
-    const [session, ...attributes] = cookie.split(";");
+    const [, ...attributes] = cookie.split(";");
     const options = attributes.join(";");
     assert.match(options, /HttpOnly/i);
     assert.match(options, /Secure/i);
@@ -120,7 +121,7 @@ test("attachments over HTTP and normal Socket.IO messaging", { timeout: 90000 },
     assert.match(options, /Path=\/api\/media/i);
     assert.match(options, /Max-Age=\d+/i);
     assert.doesNotMatch(options, /Domain=/i);
-    return session;
+    return mediaCookieHeader(response, token);
   }
 
   async function upload(token, bytes, fileName, mimeType, kind) {
@@ -133,7 +134,7 @@ test("attachments over HTTP and normal Socket.IO messaging", { timeout: 90000 },
   async function uploadFile(bytes, fileName, mimeType, kind) {
     const response = await upload(alice.token, bytes, fileName, mimeType, kind);
     assert.equal(response.status, 201);
-    const { file } = await response.json();
+    const { file } = await fixtureJson(response);
     assert.deepEqual(Object.keys(file).sort(), ["fileName", "id", "kind", "mimeType", "size"]);
     return file;
   }
@@ -209,7 +210,7 @@ test("attachments over HTTP and normal Socket.IO messaging", { timeout: 90000 },
   });
 
   await t.test("audio and video ranges, document downloads, and real-time messaging", async (subtest) => {
-    const sockets = [bob, alice].map(({ token }) => connect(base, { auth: { token }, reconnection: false }));
+    const sockets = [bob, alice].map(({ token }) => connect(base, { ...fixtureSocket(token), reconnection: false }));
     subtest.after(async () => {
       sockets.forEach((socket) => socket.disconnect());
       await delay(200);
@@ -318,7 +319,8 @@ test("attachments over HTTP and normal Socket.IO messaging", { timeout: 90000 },
     assert.equal((await media({ id: 1 }, aliceCookie)).status, 401);
     assert.equal((await mediaSession(alice.token)).status, 401);
 
-    const short = jwt.sign({ userId: charlie.user.id }, process.env.JWT_SECRET, { expiresIn: 3 });
+    const short = jwt.sign({ userId: charlie.user.id, version: 0 }, process.env.JWT_SECRET,
+      { expiresIn: 3, issuer: "chatty", audience: "chatty-browser-session", jwtid: randomUUID() });
     const shortCookie = await cookieFor(short);
     await delay(3100);
     assert.equal((await media({ id: 1 }, shortCookie)).status, 401);

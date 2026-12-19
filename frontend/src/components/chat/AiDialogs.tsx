@@ -2,7 +2,9 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Dialog } from "@/components/common/Dialog";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, getSessionId } from "@/lib/api";
+import { useAuth } from "@/contexts/AuthContext";
+import { restoreAssistantHistory, saveAssistantHistory } from "@/lib/offline-store";
 import {
   aiErrorMessage, aiLanguages, aiProviderNames, aiTextLimit, aiTool, recentAssistantTurns,
   streamAssistant, writingStyles, type AiProvider, type AiTask, type AssistantTurn
@@ -115,21 +117,19 @@ export function AiTaskDialog(props: TaskDialogProps) {
 
 const historyLimit = 30;
 
-function readHistory(key: string): AssistantTurn[] {
-  try {
-    const payload: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
-    if (!Array.isArray(payload)) return [];
-    return payload.slice(-historyLimit).filter((turn): turn is AssistantTurn =>
-      typeof turn?.prompt === "string" && turn.prompt.trim().length > 0 && turn.prompt.length <= aiTextLimit &&
-      typeof turn?.answer === "string" && turn.answer.trim().length > 0 && turn.answer.length <= 12_000);
-  } catch { return []; }
+function readHistory(payload: unknown): AssistantTurn[] {
+  if (!Array.isArray(payload)) return [];
+  return payload.slice(-historyLimit).filter((turn): turn is AssistantTurn =>
+    typeof turn?.prompt === "string" && turn.prompt.trim().length > 0 && turn.prompt.length <= aiTextLimit &&
+    typeof turn?.answer === "string" && turn.answer.trim().length > 0 && turn.answer.length <= 12_000);
 }
 
 export function AiAssistantDialog({ userId, onClose, onMedia, initialDraft = "" }: {
   userId: number; onClose: () => void; onMedia: () => void; initialDraft?: string;
 }) {
-  const key = `chatty:assistant:${userId}`;
-  const [history, setHistory] = useState(() => readHistory(key));
+  const { token, offlineUnlocked } = useAuth();
+  const [history, setHistory] = useState<AssistantTurn[]>([]);
+  const [loading, setLoading] = useState(offlineUnlocked);
   const [draft, setDraft] = useState(initialDraft);
   const [pending, setPending] = useState<AssistantTurn | null>(null);
   const [error, setError] = useState("");
@@ -140,6 +140,15 @@ export function AiAssistantDialog({ userId, onClose, onMedia, initialDraft = "" 
   const list = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const status = useAiStatus();
+  useEffect(() => {
+    if (!token || !offlineUnlocked) return;
+    let current = true;
+    void restoreAssistantHistory({ id: userId, token }).then((saved) => {
+      if (current && getSessionId() === token) setHistory(readHistory(saved));
+    }).catch(() => { if (current) setError("Could not load encrypted assistant history."); })
+      .finally(() => { if (current) setLoading(false); });
+    return () => { current = false; };
+  }, [token, offlineUnlocked, userId]);
   useEffect(() => () => {
     request.current?.abort();
     if (spoken.current) {
@@ -153,7 +162,7 @@ export function AiAssistantDialog({ userId, onClose, onMedia, initialDraft = "" 
 
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!draft.trim() || !status?.provider || request.current || confirmClear) return;
+    if (!draft.trim() || !status?.provider || request.current || confirmClear || loading) return;
     const prompt = draft.trim();
     const controller = new AbortController();
     request.current = controller;
@@ -168,8 +177,10 @@ export function AiAssistantDialog({ userId, onClose, onMedia, initialDraft = "" 
       const next = [...history, { prompt, answer }].slice(-historyLimit);
       setHistory(next);
       setDraft("");
-      try { localStorage.setItem(key, JSON.stringify(next)); }
-      catch { setError("This browser could not save your assistant history."); }
+      if (token && offlineUnlocked) {
+        try { await saveAssistantHistory({ id: userId, token }, next); }
+        catch { setError("Could not save encrypted assistant history."); }
+      }
     } catch (error) {
       if (!controller.signal.aborted) setError(aiErrorMessage(error));
     } finally {
@@ -223,10 +234,10 @@ export function AiAssistantDialog({ userId, onClose, onMedia, initialDraft = "" 
     window.speechSynthesis.speak(utterance);
   }
 
-  function clear() {
+  async function clear() {
     stopReading();
     try {
-      localStorage.removeItem(key);
+      if (token && offlineUnlocked) await saveAssistantHistory({ id: userId, token }, []);
       setHistory([]);
       setError("");
     } catch { setError("This browser could not clear your assistant history."); }
@@ -238,10 +249,10 @@ export function AiAssistantDialog({ userId, onClose, onMedia, initialDraft = "" 
       <ProviderStatus status={status} shared="Your prompt and recent assistant turns are" />
       <button type="button" className="btn-secondary justify-self-start" disabled={!!pending} onClick={onMedia}>Voice, files and stickers</button>
       {history.length > 0 && <div className="ai-history-actions">
-        <p className="muted text-sm">History is stored in this browser.</p>
+        <p className="muted text-sm">{offlineUnlocked ? "History is encrypted on this device." : "History lasts until you close this dialog. Unlock offline storage to save it."}</p>
         {confirmClear ? <div className="dialog-actions">
           <button type="button" className="btn-secondary" onClick={() => setConfirmClear(false)}>Cancel</button>
-          <button type="button" className="btn-secondary danger-text" onClick={clear}>Clear saved history</button>
+          <button type="button" className="btn-secondary danger-text" onClick={() => void clear()}>Clear history</button>
         </div> : <button type="button" className="btn-secondary" disabled={!!pending} onClick={() => setConfirmClear(true)}>Clear history</button>}
       </div>}
       {(history.length > 0 || pending) && <div className="ai-history" ref={list} tabIndex={0} role="region" aria-label="Assistant conversation history"

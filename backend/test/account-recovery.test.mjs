@@ -1,3 +1,4 @@
+import { fixtureHeaders, fixtureJson } from "./browser-session-fixture.mjs";
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -40,7 +41,7 @@ test("email verification and recovery are purpose-bound, private and atomic", { 
   async function request(path, { token, json } = {}) {
     return fetch(base + path, { method: json === undefined ? "GET" : "POST", signal: AbortSignal.timeout(8000),
       headers: {
-        "Content-Type": "application/json", ...(token && { Authorization: "Bearer " + token }),
+        "Content-Type": "application/json", ...fixtureHeaders(token),
         Origin: process.env.CLIENT_URL, "X-Chatty-Media": "1",
       }, body: json === undefined ? undefined : JSON.stringify(json) });
   }
@@ -48,9 +49,9 @@ test("email verification and recovery are purpose-bound, private and atomic", { 
   const verify = (token) => request("/recovery/email/verify", { json: { token } });
   const requestReset = (email) => request("/recovery/password/request", { json: { email } });
   const credentials = { email: `${randomUUID()}@example.test`, password: "a reliable fixture password" };
-  const { user, token } = await (await request("/api/auth/register", { json: { ...credentials, name: "Recovery fixture" } })).json();
+  const { user, token } = await fixtureJson(await request("/api/auth/register", { json: { ...credentials, name: "Recovery fixture" } }));
   const legacy = jwt.sign({ userId: user.id }, process.env.JWT_SECRET, { expiresIn: "1h" });
-  assert.equal((await request("/api/auth/me", { token: legacy })).status, 200);
+  assert.equal((await request("/api/auth/me", { token: legacy })).status, 401);
 
   function getToken(email, pathname) {
     assert.equal(email.to, credentials.email);
@@ -87,7 +88,7 @@ test("email verification and recovery are purpose-bound, private and atomic", { 
   assert.equal((await request("/api/auth/login", { json: credentials })).status, 401);
   const signedIn = await request("/api/auth/login", { json: { ...credentials, password: newPassword } });
   assert.equal(signedIn.status, 200);
-  const fresh = await signedIn.json();
+  const fresh = await fixtureJson(signedIn);
   assert.equal((await request("/api/auth/me", { token: fresh.token })).status, 200);
   assert.equal(await prisma.accountToken.count({ where: { userId: user.id } }), 0);
 });

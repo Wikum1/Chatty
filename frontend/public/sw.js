@@ -1,4 +1,4 @@
-const version = "3";
+const version = "4";
 const publicCache = "chatty-pwa-public-" + version;
 const assetCache = "chatty-pwa-assets-" + version;
 const shellCache = "chatty-pwa-shell-" + version;
@@ -112,7 +112,7 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET" || request.headers.has("Authorization") || request.headers.has("Range") ||
     (request.cache === "only-if-cached" && request.mode !== "same-origin")) return;
   const target = new URL(request.url);
-  if (target.origin !== self.location.origin || /^\/api(?:\/|$)/i.test(target.pathname)) return;
+  if (target.origin !== self.location.origin || /^\/(?:api|socket\.io)(?:\/|$)/i.test(target.pathname)) return;
   if (request.mode === "navigate") event.respondWith(navigate(request));
   else if (!target.search && publicPaths.includes(target.pathname)) event.respondWith(publicFile(request));
   else if (!target.search && staticAsset.test(target.pathname)) event.respondWith(staticFile(request));

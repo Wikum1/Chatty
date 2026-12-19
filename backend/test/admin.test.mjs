@@ -1,3 +1,4 @@
+import { fixtureHeaders, fixtureJson, fixtureSocket } from "./browser-session-fixture.mjs";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -33,8 +34,8 @@ test("administration scopes reports and account actions, protects chats, and enf
   const base = "http://127.0.0.1:" + server.address().port;
   async function api(path, actor, { body, status = 200, method = body ? "POST" : "GET" } = {}) {
     const response = await fetch(base + "/api" + path, { method, signal: AbortSignal.timeout(12000),
-      headers: { "Content-Type": "application/json", ...(actor && { Authorization: "Bearer " + actor.token }) }, body: body && JSON.stringify(body) });
-    const data = await response.json();
+      headers: { "Content-Type": "application/json", ...fixtureHeaders(actor?.token) }, body: body && JSON.stringify(body) });
+    const data = await fixtureJson(response);
     assert.equal(response.status, status, method + " " + path + " " + (data.code ?? ""));
     return data;
   }
@@ -43,7 +44,7 @@ test("administration scopes reports and account actions, protects chats, and enf
     return { ...await api("/auth/register", null, { body: { name, ...credentials }, status: 201 }), credentials };
   }
   async function socketFor(actor) {
-    const socket = connect(base, { auth: { token: actor.token }, autoConnect: false, forceNew: true, reconnection: false });
+    const socket = connect(base, { ...fixtureSocket(actor.token), autoConnect: false, forceNew: true, reconnection: false });
     sockets.push(socket);
     const ready = event(socket, "connect");
     socket.connect();

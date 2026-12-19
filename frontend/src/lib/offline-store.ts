@@ -1,8 +1,10 @@
 import type { Chat, Message, User } from "./types";
+import { offlineKey, openOffline, sealOffline, type OfflineAccount } from "./offline-vault";
 
-type Kind = "identity" | "chats" | "history" | "draft" | "media";
-type Sealed = { owner: number; kind: Kind; id: number; saved: number; iv: Uint8Array<ArrayBuffer>; bytes: ArrayBuffer; mime?: string; chatId?: number };
-type Account = { id: number; token: string };
+type Kind = "identity" | "chats" | "history" | "draft" | "media" | "unreadableDraft" | "assistant";
+type Sealed = { owner: number; kind: Kind; id: number; saved: number; iv: Uint8Array<ArrayBuffer>; bytes: ArrayBuffer;
+  mime?: string; chatId?: number; format?: 1 };
+type Account = OfflineAccount;
 type HistorySnapshot = { messages: Message[]; saved: number };
 const storeName = "records";
 const historyLimit = 120;
@@ -12,7 +14,6 @@ export const perMediaLimit = 5 * 1024 * 1024;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 let database: Promise<IDBDatabase> | undefined;
-let currentKey: { token: string; value: Promise<CryptoKey> } | undefined;
 const writes = new Map<string, Promise<void>>();
 
 function inOrder(scope: string, action: () => Promise<void>) {
@@ -26,13 +27,23 @@ function inOrder(scope: string, action: () => Promise<void>) {
 function open() {
   if (database) return database;
   database = new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open("chatty-offline", 2);
+    const request = indexedDB.open("chatty-offline", 3);
     request.onupgradeneeded = (event) => {
       const store = event.oldVersion === 0 ? request.result.createObjectStore(storeName, { keyPath: ["owner", "kind", "id"] })
         : request.transaction!.objectStore(storeName);
       if (!store.indexNames.contains("ownerAndKind")) store.createIndex("ownerAndKind", ["owner", "kind"]);
-      store.createIndex("ownerKindTime", ["owner", "kind", "saved", "id"]);
-      store.createIndex("ownerMedia", ["owner", "chatId", "id"]);
+      if (!store.indexNames.contains("ownerKindTime")) store.createIndex("ownerKindTime", ["owner", "kind", "saved", "id"]);
+      if (!store.indexNames.contains("ownerMedia")) store.createIndex("ownerMedia", ["owner", "chatId", "id"]);
+      if (event.oldVersion > 0) {
+        const cursor = store.openCursor();
+        cursor.onsuccess = () => {
+          const row = cursor.result;
+          if (!row) return;
+          const record = row.value as Sealed;
+          if (record.format !== 1 && record.kind !== "draft") row.delete();
+          row.continue();
+        };
+      }
     };
     request.onsuccess = () => {
       const db = request.result;
@@ -40,43 +51,18 @@ function open() {
       resolve(db);
     };
     request.onerror = () => reject(request.error);
+    request.onblocked = () => reject(new Error("Close older Chatty tabs to upgrade offline storage."));
   }).catch((error) => { database = undefined; throw error; });
   return database;
 }
 
-function key(token: string) {
-  if (currentKey?.token !== token) {
-    const value = crypto.subtle.digest("SHA-256", encoder.encode("chatty-local-offline-v1:" + token))
-      .then((digest) => crypto.subtle.importKey("raw", digest, "AES-GCM", false, ["encrypt", "decrypt"]));
-    currentKey = { token, value };
-  }
-  return currentKey.value;
-}
-
-function associated(owner: number, kind: Kind, id: number, chatId?: number, mime?: string) {
-  return encoder.encode([owner, kind, id, chatId ?? "", mime ?? ""].join(":"));
+function scope(owner: number, kind: Kind, id: number, chatId?: number, mime?: string) {
+  return [owner, kind, id, chatId ?? "", mime ?? ""].join(":");
 }
 
 function active(account: Account) {
-  try { return localStorage.getItem("chatty_token") === account.token && tokenOwner(account.token) === account.id; }
-  catch { return false; }
+  return !!offlineKey(account);
 }
-
-function tokenClaims(token: string) {
-  try {
-    const raw = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
-    const claims = JSON.parse(atob(raw));
-    return Number.isSafeInteger(claims.userId) && claims.userId > 0 && Number.isFinite(claims.exp)
-      ? { id: Number(claims.userId), expires: Number(claims.exp) * 1000 } : null;
-  } catch { return null; }
-}
-
-export function tokenOwner(token: string, allowExpired = false) {
-  const claims = tokenClaims(token);
-  return claims && (allowExpired || claims.expires > Date.now()) ? claims.id : null;
-}
-
-export function tokenExpiry(token: string) { return tokenClaims(token)?.expires ?? 0; }
 
 async function transact<T>(mode: IDBTransactionMode, action: (store: IDBObjectStore) => IDBRequest<T>) {
   const db = await open();
@@ -92,27 +78,31 @@ async function save(account: Account, kind: Kind, id: number, payload: BufferSou
   mime?: string; chatId?: number; signal?: AbortSignal;
 }) {
   const { mime, chatId, signal } = options ?? {};
-  const allowed = () => !signal?.aborted && (kind === "draft" ? active(account) : cacheAllowed(account));
-  if (!allowed()) return;
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const bytes = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: associated(account.id, kind, id, chatId, mime) }, await key(account.token), payload);
-  if (!allowed()) return;
-  await transact("readwrite", (store) => allowed()
-    ? store.put({ owner: account.id, kind, id, saved: Date.now(), iv, bytes, mime, chatId } satisfies Sealed)
-    : store.get([account.id, kind, id]));
+  const key = offlineKey(account);
+  const userContent = kind === "draft" || kind === "assistant";
+  const allowed = () => key && offlineKey(account) === key && !signal?.aborted &&
+    (userContent || kind === "identity" || offlineEnabled(account.id));
+  if (!key || !allowed()) {
+    if (userContent) throw new Error("Unlock offline storage to save this content on this device.");
+    return;
+  }
+  const encrypted = await sealOffline(key, scope(account.id, kind, id, chatId, mime), payload);
+  await transact("readwrite", (store) => {
+    if (!allowed()) {
+      if (userContent) throw new DOMException("The offline vault locked", "AbortError");
+      return store.get([account.id, kind, id]);
+    }
+    return store.put({ owner: account.id, kind, id, saved: Date.now(), ...encrypted, mime, chatId, format: 1 } satisfies Sealed);
+  });
 }
 
 async function read(account: Account, kind: Kind, id: number) {
-  if (!active(account)) return;
+  const key = offlineKey(account);
+  if (!key) return;
   const record = await transact("readonly", (store) => store.get([account.id, kind, id])) as Sealed | undefined;
-  if (!record || !active(account)) return;
-  try {
-    const bytes = await crypto.subtle.decrypt({ name: "AES-GCM", iv: record.iv,
-      additionalData: associated(account.id, kind, id, record.chatId, record.mime) }, await key(account.token), record.bytes);
-    if (active(account)) return { bytes, mime: record.mime, saved: record.saved };
-  } catch {
-    // A different or expired session cannot read the previous session's snapshot.
-  }
+  if (record?.format !== 1 || offlineKey(account) !== key) return;
+  const bytes = await openOffline(key, scope(account.id, kind, id, record.chatId, record.mime), record);
+  if (offlineKey(account) === key) return { bytes, mime: record.mime, saved: record.saved };
 }
 
 function saveJson(account: Account, kind: Kind, id: number, value: unknown, signal?: AbortSignal) {
@@ -155,6 +145,105 @@ function collect(owner: number, kind: Kind) {
   return transact("readonly", (store) => store.index("ownerAndKind").getAll(IDBKeyRange.only([owner, kind]))) as Promise<Sealed[]>;
 }
 
+const legacyTokenKey = "chatty_token";
+
+function legacyTokenOwner(token: string) {
+  try {
+    const claims = JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+    return Number.isSafeInteger(claims.userId) && claims.userId > 0 ? Number(claims.userId) : undefined;
+  } catch { return undefined; }
+}
+
+function legacyDraftKeys(owner: number) {
+  const prefix = `chatty:draft:${owner}:`;
+  return Object.keys(localStorage).filter((name) => name.startsWith(prefix) && /^[1-9]\d*$/.test(name.slice(prefix.length)));
+}
+
+export async function retireLegacySession() {
+  const token = localStorage.getItem(legacyTokenKey);
+  if (!token) return;
+  const owner = legacyTokenOwner(token);
+  if (owner && (await collect(owner, "draft")).some((row) => row.format !== 1)) return;
+  if (localStorage.getItem(legacyTokenKey) === token) localStorage.removeItem(legacyTokenKey);
+}
+
+export async function countLegacyDrafts(owner: number) {
+  return (await collect(owner, "draft")).filter((row) => row.format !== 1).length + legacyDraftKeys(owner).length;
+}
+
+export function restoreAssistantHistory(account: Account) {
+  return readJson<unknown>(account, "assistant", 0);
+}
+
+export function saveAssistantHistory(account: Account, turns: unknown[]) {
+  return saveJson(account, "assistant", 0, turns);
+}
+
+export async function migrateLegacyAssistant(account: Account) {
+  const name = `chatty:assistant:${account.id}`;
+  const snapshot = localStorage.getItem(name);
+  if (snapshot === null) return;
+  const turns: unknown = JSON.parse(snapshot);
+  if (!Array.isArray(turns)) throw new Error("The previous assistant history could not be recovered.");
+  const current = await restoreAssistantHistory(account);
+  if (!Array.isArray(current)) await saveAssistantHistory(account, turns);
+  else if (JSON.stringify(current) !== JSON.stringify(turns)) {
+    const combined = new Map([...turns, ...current].map((turn) => [JSON.stringify(turn), turn]));
+    await saveAssistantHistory(account, [...combined.values()]);
+  }
+  if (active(account) && localStorage.getItem(name) === snapshot) localStorage.removeItem(name);
+}
+
+export async function migrateLegacyDrafts(account: Account) {
+  const token = localStorage.getItem(legacyTokenKey);
+  const rows = (await collect(account.id, "draft")).filter((row) => row.format !== 1);
+  let unresolved = (await collect(account.id, "unreadableDraft")).length;
+  const unreadable: Sealed[] = [];
+  if (rows.length && token && legacyTokenOwner(token) === account.id) {
+    const digest = await crypto.subtle.digest("SHA-256", encoder.encode("chatty-local-offline-v1:" + token));
+    const recoveryKey = await crypto.subtle.importKey("raw", digest, "AES-GCM", false, ["decrypt"]);
+    for (const row of rows) {
+      let value: string;
+      try {
+        const bytes = await crypto.subtle.decrypt({ name: "AES-GCM", iv: row.iv,
+          additionalData: encoder.encode(scope(account.id, "draft", row.id, row.chatId, row.mime)) }, recoveryKey, row.bytes);
+        value = JSON.parse(decoder.decode(bytes));
+        if (typeof value !== "string") throw new Error("Invalid recovery draft");
+      } catch {
+        unreadable.push(row);
+        continue;
+      }
+      await saveOfflineDraft(account, row.id, value);
+    }
+  } else {
+    unreadable.push(...rows);
+  }
+  for (const row of unreadable) {
+    await transact("readwrite", (store) => {
+      if (!active(account)) throw new DOMException("The account changed", "AbortError");
+      store.put({ ...row, kind: "unreadableDraft" } satisfies Sealed);
+      return store.delete([account.id, "draft", row.id]);
+    });
+  }
+  unresolved += unreadable.length;
+  if (token && legacyTokenOwner(token) === account.id && localStorage.getItem(legacyTokenKey) === token) {
+    localStorage.removeItem(legacyTokenKey);
+  }
+
+  for (const name of legacyDraftKeys(account.id)) {
+    const text = localStorage.getItem(name);
+    if (text === null) continue;
+    const chatId = Number(name.split(":").at(-1));
+    const current = await restoreOfflineDraft(account, chatId);
+    const suffix = "\n\n[Recovered draft]\n" + text;
+    if (!current || (current !== text && !current.endsWith(suffix))) {
+      await saveOfflineDraft(account, chatId, current ? current + suffix : text);
+    }
+    if (active(account) && localStorage.getItem(name) === text) localStorage.removeItem(name);
+  }
+  return unresolved;
+}
+
 export const offlinePreferenceKey = (owner: number) => "chatty:offline:" + owner;
 export const offlinePreferencesEvent = "chatty:offline-preferences";
 
@@ -168,14 +257,11 @@ export async function setOfflineEnabled(account: Account, enabled: boolean) {
   if (enabled) localStorage.setItem(offlinePreferenceKey(account.id), "1");
   else localStorage.removeItem(offlinePreferenceKey(account.id));
   window.dispatchEvent(new Event(offlinePreferencesEvent));
-  if (!enabled) await remove(account.id, ["identity", "chats", "history", "media"]);
+  if (!enabled) await remove(account.id, ["chats", "history", "media"]);
 }
 
-export async function clearOfflineAccount(owner: number, token?: string | null) {
-  if (currentKey?.token === token) currentKey = undefined;
-  const legacyDraftPrefix = "chatty:draft:" + owner + ":";
-  for (const name of Object.keys(localStorage)) if (name.startsWith(legacyDraftPrefix)) localStorage.removeItem(name);
-  await remove(owner, ["identity", "chats", "history", "draft", "media"]);
+export function clearOfflineHistory(owner: number) {
+  return remove(owner, ["identity", "chats", "history", "media"]);
 }
 
 function cacheAllowed(account: Account) {
@@ -183,15 +269,13 @@ function cacheAllowed(account: Account) {
 }
 
 export function rememberIdentity(account: Account, user: User) {
-  if (!cacheAllowed(account) || account.id !== user.id) return Promise.resolve();
+  if (!active(account) || account.id !== user.id) return Promise.resolve();
   return saveJson(account, "identity", 0, { id: user.id, name: user.name, username: user.username, email: "", isOnline: false } satisfies User);
 }
 
-export async function restoreIdentity(token: string) {
-  const id = tokenOwner(token);
-  if (!id || !offlineEnabled(id)) return;
-  const user = await readJson<User>({ id, token }, "identity", 0);
-  return user?.id === id ? user : undefined;
+export async function restoreIdentity(account: Account) {
+  const user = await readJson<User>(account, "identity", 0);
+  return user?.id === account.id ? user : undefined;
 }
 
 function privateSnapshot(message: Message) {
@@ -207,7 +291,7 @@ export function rememberChats(account: Account, chats: Chat[]) {
   return inOrder("chats:" + account.id, async () => {
     if (!cacheAllowed(account)) return;
     const accessible = new Set(chats.map((chat) => chat.id));
-    await remove(account.id, ["history", "draft"], (record) => accessible.has(record.id));
+    await remove(account.id, ["history"], (record) => accessible.has(record.id));
     await remove(account.id, ["media"], (record) => !!record.chatId && accessible.has(record.chatId));
     await saveJson(account, "chats", 0, entries);
   });
@@ -255,7 +339,7 @@ export function refreshCachedMessage(account: Account, message: Message) {
 
 export function forgetChat(owner: number, chatId: number) {
   return inOrder("history:" + owner + ":" + chatId, async () => {
-    await remove(owner, ["history", "draft"], (record) => record.id !== chatId);
+    await remove(owner, ["history"], (record) => record.id !== chatId);
     await remove(owner, ["media"], (record) => record.chatId !== chatId);
   });
 }

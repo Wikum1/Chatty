@@ -1,6 +1,16 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  async rewrites() {
+    const upstream = process.env.CHATTY_API_URL || process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000/api";
+    const socketUpstream = new URL(process.env.NEXT_PUBLIC_SOCKET_URL || upstream);
+    if (socketUpstream.protocol === "ws:") socketUpstream.protocol = "http:";
+    if (socketUpstream.protocol === "wss:") socketUpstream.protocol = "https:";
+    return { fallback: [
+      { source: "/api/:path*", destination: `${upstream.replace(/\/+$/, "")}/:path*` },
+      { source: "/socket.io", destination: `${socketUpstream.origin}/socket.io/` }
+    ] };
+  },
   async headers() {
     return [
       { source: "/sw.js", headers: [

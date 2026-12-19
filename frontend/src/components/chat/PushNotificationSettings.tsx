@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ApiRequestError, apiFetch, getToken } from "@/lib/api";
+import { ApiRequestError, apiFetch, getSessionId } from "@/lib/api";
 import {
   clearPushDevice,
   pushApplicationKey,
@@ -89,7 +89,7 @@ export function PushNotificationSettings({ userId }: { userId: number }) {
   }, [userId, revision]);
 
   async function run(action: (signal: AbortSignal, token: string) => Promise<void>) {
-    const token = getToken();
+    const token = getSessionId();
     if (!token || operation.current) return;
     const controller = new AbortController();
     operation.current = controller;
@@ -100,7 +100,7 @@ export function PushNotificationSettings({ userId }: { userId: number }) {
     try {
       await withPushDeviceLock(signal, async () => {
         signal.throwIfAborted();
-        if (getToken() !== token) throw new DOMException("The account changed", "AbortError");
+        if (getSessionId() !== token) throw new DOMException("The account changed", "AbortError");
         await action(signal, token);
       });
     }
@@ -120,7 +120,7 @@ export function PushNotificationSettings({ userId }: { userId: number }) {
     void run(async (signal, token) => {
       await permission;
       signal.throwIfAborted();
-      if (getToken() !== token) throw new DOMException("The account changed", "AbortError");
+      if (getSessionId() !== token) throw new DOMException("The account changed", "AbortError");
       if (Notification.permission !== "granted") {
         throw Error("Allow notifications for Chatty in your browser settings first.");
       }
@@ -132,7 +132,7 @@ export function PushNotificationSettings({ userId }: { userId: number }) {
         signal.throwIfAborted();
         const { subscription: saved } = await putBrowserSubscription(device, defaults, signal);
         signal.throwIfAborted();
-        if (getToken() !== token) throw new DOMException("The account changed", "AbortError");
+        if (getSessionId() !== token) throw new DOMException("The account changed", "AbortError");
         await rememberPushSubscription(userId, token, saved);
         setDeviceId(saved.id);
         setSubscription(saved);
@@ -150,7 +150,7 @@ export function PushNotificationSettings({ userId }: { userId: number }) {
     const { messages, calls, previews } = preferences;
     void run(async (signal, token) => {
       const device = await readPushDevice();
-      if (device?.owner !== userId || getToken() !== token) return;
+      if (device?.owner !== userId || getSessionId() !== token) return;
       const { subscription: updated } = await apiFetch<{ subscription: PushSubscriptionRecord }>("/push/subscriptions/" + device.id, {
         method: "PATCH", signal, body: JSON.stringify({ messages, calls, previews })
       });
@@ -163,13 +163,13 @@ export function PushNotificationSettings({ userId }: { userId: number }) {
   function disable() {
     void run(async (signal, token) => {
       const current = await readPushDevice();
-      if (getToken() !== token) return;
+      if (getSessionId() !== token) return;
       if (current?.owner === userId) {
         await apiFetch("/push/subscriptions/" + current.id, { method: "DELETE", signal }).catch((cause) => {
           if (!(cause instanceof ApiRequestError && cause.status === 404)) throw cause;
         });
       }
-      if (getToken() !== token) return;
+      if (getSessionId() !== token) return;
       await clearPushDevice(userId, false);
       setSubscription(undefined);
       setDeviceId(undefined);

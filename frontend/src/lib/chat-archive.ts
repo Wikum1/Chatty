@@ -1,4 +1,4 @@
-import { apiFetch, getToken } from "./api";
+import { apiFetch, getSessionId } from "./api";
 import { getChatDisplay } from "./chat";
 import { archiveMaxBytes, archiveMaxMessages, type ArchiveAttachment, type ArchiveMessage, type ChatArchive } from "./chat-archive-format";
 import type { Chat, Message, User } from "./types";
@@ -31,10 +31,10 @@ async function copyAttachment(message: Message, signal: AbortSignal) {
 }
 
 export async function collectArchive(chat: Chat, user: User, options: { media: boolean; since?: string; until?: string }, signal: AbortSignal): Promise<ChatArchive> {
-  const token = getToken();
+  const token = getSessionId();
   function checkSession() {
     signal.throwIfAborted();
-    if (!token || getToken() !== token) throw Error("Your session changed.");
+    if (!token || getSessionId() !== token) throw Error("Your session changed.");
   }
 
   const archive: ChatArchive = { title: getChatDisplay(chat, user.id).title, createdAt: new Date().toISOString(), messages: [] };

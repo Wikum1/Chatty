@@ -1,3 +1,4 @@
+import { fixtureHeaders, fixtureJson, fixtureSocket, mediaCookieHeader } from "./browser-session-fixture.mjs";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -42,12 +43,12 @@ test("advanced messaging and privacy", { timeout: 70000 }, async (t) => {
     const response = await fetch(base + "/api" + path, {
       method, signal: AbortSignal.timeout(12000), headers: {
         "Content-Type": "application/json",
-        ...(actor && { Authorization: "Bearer " + actor.token }),
+        ...fixtureHeaders(actor?.token),
         ...headers
       }, body: body === undefined ? undefined : JSON.stringify(body)
     });
     assert.equal(response.status, status, method + " " + path);
-    const data = response.status === 204 ? undefined : await response.json();
+    const data = response.status === 204 ? undefined : await fixtureJson(response);
     return { data, response };
   }
 
@@ -70,7 +71,7 @@ test("advanced messaging and privacy", { timeout: 70000 }, async (t) => {
   }
 
   async function socketFor(actor) {
-    const socket = connect(base, { auth: { token: actor.token }, autoConnect: false, forceNew: true });
+    const socket = connect(base, { ...fixtureSocket(actor.token), autoConnect: false, forceNew: true });
     sockets.push(socket);
     const ready = once(socket, "connect", { signal: AbortSignal.timeout(9000) });
     socket.connect();
@@ -98,10 +99,10 @@ test("advanced messaging and privacy", { timeout: 70000 }, async (t) => {
     await request(endpoint, { actor: alice, body: { ...body, messageIds: [message.id, 2147483647] }, status: 404 });
     const results = await Promise.all([201, 200].map(async () => {
       const response = await fetch(base + "/api" + endpoint, {
-        method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + alice.token },
+        method: "POST", headers: { "Content-Type": "application/json", ...fixtureHeaders(alice.token) },
         body: JSON.stringify(body), signal: AbortSignal.timeout(12000)
       });
-      return { status: response.status, data: await response.json() };
+      return { status: response.status, data: await fixtureJson(response) };
     }));
     assert.deepEqual(results.map(({ status }) => status).sort(), [200, 201]);
     assert.deepEqual(results[0].data.messages.map(({ id }) => id), results[1].data.messages.map(({ id }) => id));
@@ -117,10 +118,10 @@ test("advanced messaging and privacy", { timeout: 70000 }, async (t) => {
     assert.deepEqual(thumb.data.entries.map(({ message }) => message.id), [copiedPhoto.id]);
     await request("/chats/" + destination.id + "/content/media", { actor: bob, status: 404 });
     const media = await fetch(base + "/api/media/session", {
-      method: "POST", headers: { Authorization: "Bearer " + carol.token, Origin: "https://chatty.test", "X-Chatty-Media": "1" }
+      method: "POST", headers: { ...fixtureHeaders(carol.token), Origin: "https://chatty.test", "X-Chatty-Media": "1" }
     });
     assert.equal(media.status, 204);
-    const headers = { Cookie: media.headers.get("set-cookie").split(";")[0] };
+    const headers = { Cookie: mediaCookieHeader(media, carol.token) };
     const file = (id) => fetch(base + "/api/media/messages/" + id, { headers });
     assert.equal((await file(photo.id)).status, 404);
     assert.deepEqual(Buffer.from(await (await file(copiedPhoto.id)).arrayBuffer()), photoFixture);

@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Dialog } from "@/components/common/Dialog";
-import { apiFetch, getToken, uploadChatFile } from "@/lib/api";
+import { apiFetch, getSessionId, uploadChatFile } from "@/lib/api";
 import { aiAdvanced, aiErrorMessage, aiLanguages, aiProviderNames } from "@/lib/ai";
 import { useAiStatus } from "./AiDialogs";
 import { useVoiceDraft } from "./useVoiceDraft";
@@ -33,7 +33,7 @@ export function AiMediaDialog({ file, onUseVoice, onClose }: {
   const supported = task === "voice" ? status?.voice : task === "sticker" ? status?.stickers : status?.files;
 
   async function run(action: (signal: AbortSignal, token: string) => Promise<void>) {
-    const token = getToken();
+    const token = getSessionId();
     if (operation.current || !token) return;
     const controller = new AbortController();
     operation.current = controller;
@@ -71,7 +71,7 @@ export function AiMediaDialog({ file, onUseVoice, onClose }: {
     void run(async (signal, token) => {
       const checkSession = () => {
         signal.throwIfAborted();
-        if (token !== getToken()) throw Error("Your session changed.");
+        if (token !== getSessionId()) throw Error("Your session changed.");
       };
       if (task === "sticker") {
         const result = await aiAdvanced<{ dataUrl: string; fileName: string }>("sticker", { language, prompt }, provider, signal);
@@ -113,7 +113,7 @@ export function AiMediaDialog({ file, onUseVoice, onClose }: {
     void run(async (signal, token) => {
       const blob = await fetch(sticker.dataUrl, { signal }).then((reply) => reply.blob());
       const { file } = await uploadChatFile(new File([blob], sticker.fileName, { type: blob.type }), "media", signal);
-      if (getToken() !== token) throw Error("Your session changed.");
+      if (getSessionId() !== token) throw Error("Your session changed.");
       await apiFetch("/stickers/" + Number(data.get("pack")), {
         method: "POST", body: JSON.stringify({ attachmentId: file.id, label: data.get("label") }), signal
       });

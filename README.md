@@ -187,7 +187,15 @@ and audio and video support byte-range requests.
 Set the backend's `CLIENT_URL` to the frontend origin. Use an HTTPS origin in
 deployed environments. Loopback HTTP is supported for local development. Set
 `CHATTY_API_URL` on the Next.js server if it uses a different upstream from
-`NEXT_PUBLIC_API_URL`. Both API base URLs include `/api`. The media session
+`NEXT_PUBLIC_API_URL`. Both API base URLs include `/api`. Set the REST proxy
+upstream when building Next.js. Browser HTTP requests use the frontend's
+same-origin `/api`, an HttpOnly session cookie, and a session-bound CSRF header
+for authenticated writes. Sign in again to obtain the cookie if your session
+predates this change. Socket.IO connects through the frontend's same-origin
+`/socket.io` proxy and verifies the session cookie and CSRF token on each
+connection. Set `NEXT_PUBLIC_SOCKET_URL` at build time if Socket.IO uses a
+different upstream from the API. HTTP and Socket.IO require the browser session
+cookie. Older sign-ins require reauthentication. The media session
 lasts at most five minutes, renews while the user is signed in, and is revoked
 on logout. The current session store is local to the Express process. Deploy
 one Express instance for media, or provide a shared session store before
@@ -392,10 +400,11 @@ Choose **Update and reload** when an application update is ready. If the server 
 
 ### Use Chatty offline
 
-- Enable **Keep recent chat history offline** under **Profile and settings** while signed in and online. Open each conversation you want to revisit. Chatty keeps up to 50 conversations and 120 previously loaded messages per conversation in IndexedDB, encrypted to the current session.
+- Set up offline storage under **Profile and settings** using a separate passphrase. Chatty wraps a device-local encryption key with a key derived from the passphrase. Unlock offline storage after reopening the app. While signed in and online, enable **Keep recent chat history offline** and open the conversations you want to revisit. Chatty keeps up to 50 conversations and 120 loaded messages per conversation.
 - Use **Save for offline** in the actions for an eligible attachment up to 5 MiB. Saved media shares a browser-local allowance of 32 MiB. Use **Remove offline copy** to free it. Disappearing messages stay out of saved history and media.
-- Drafts and queued sends persist in this browser. A queued message is delivered when the network and an authorized session are available. Chatty rechecks conversation access and reconciles edits, deletions, and acknowledged sends when reconnecting.
-- Sign out to clear this account’s offline history, attachment copies, drafts, and outbox on this browser. While online, sign-out waits for the server to confirm revocation. If confirmation fails, the browser keeps the session so you can retry. Offline sign-out clears this browser and reports that the server session may still be active. If the session expires, sign in again before synchronizing another offline copy.
+- Drafts, queued messages, and their files persist only in encrypted storage after you unlock it. While it is locked, online sends still work and drafts stay in the current tab. When you reconnect, Chatty checks the session and conversation access before it sends queued messages.
+- After upgrading from an older release, sign in again and use **Recover drafts and unsent messages**. Recoverable drafts and queued files are copied into encrypted storage before the old copies are removed. Recovered sends require you to review and retry them. Cached history is rebuilt from the server.
+- Sign-out locks offline storage and clears cached conversations and attachment copies. Encrypted drafts and unsent messages remain for recovery after the same account signs in again and unlocks storage. Online sign-out waits for server revocation. Offline sign-out blocks this browser immediately and retries server revocation when Chatty reconnects.
 
 ## Web Push notifications
 

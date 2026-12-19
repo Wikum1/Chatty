@@ -1,32 +1,50 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
-import { ApiRequestError, apiFetch, getToken, sessionEndedEvent, updateMediaSession } from "@/lib/api";
-import { clearQueuedMessages } from "@/lib/messageQueue";
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { ApiRequestError, apiFetch, getSessionId, readBrowserSession, sessionEndedEvent, setSessionId, updateMediaSession } from "@/lib/api";
+import { countLegacyQueue, migrateLegacyQueue, protectLegacyQueue } from "@/lib/messageQueue";
 import { clearPushDevice } from "@/lib/push-device";
-import { clearOfflineAccount, offlineEnabled, offlinePreferenceKey, offlinePreferencesEvent, rememberIdentity,
-  restoreIdentity, setOfflineEnabled, tokenExpiry, tokenOwner } from "@/lib/offline-store";
+import { clearOfflineHistory, countLegacyDrafts, migrateLegacyAssistant, migrateLegacyDrafts, offlineEnabled, rememberIdentity, restoreIdentity,
+  offlinePreferenceKey, retireLegacySession, setOfflineEnabled } from "@/lib/offline-store";
+import { hasVault, lockVault, offlineKey, unlockVault, useVaultKey } from "@/lib/offline-vault";
 import type { User } from "@/lib/types";
 import { contactQuery, readContactLink } from "@/lib/contact-link";
 import { notificationQuery } from "@/lib/notification-link";
 import { useToast } from "./ToastContext";
 
+type Session = { user: User; sessionId: string };
+type OfflineHint = { owner: number; sessionId: string };
 type AuthContextValue = {
-  user: User | null;
-  token: string | null;
-  isLoading: boolean;
-  mediaReady: boolean;
-  offlineSession: boolean;
-  offlineHistory: boolean;
+  user: User | null; token: string | null; isLoading: boolean; mediaReady: boolean; offlineSession: boolean;
+  offlineHistory: boolean; offlineUnlocked: boolean; offlineAvailable: boolean; vaultExists: boolean;
+  legacyPending: boolean; recoveryNotice: string;
   setOfflineHistory: (enabled: boolean) => Promise<void>;
+  unlockOffline: (passphrase: string) => Promise<void>;
   login: (email: string, password: string, code?: string) => Promise<void>;
   register: (name: string, email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
   setUser: (user: User) => void;
 };
-
 const AuthContext = createContext<AuthContextValue | null>(null);
+const authChange = "chatty:auth-change";
+const offlineHint = "chatty:offline-account";
+const pendingLogout = "chatty:pending-logout";
+const retryLogout = "chatty:retry-logout";
+
+function hint(): OfflineHint | undefined {
+  try {
+    const value = JSON.parse(localStorage.getItem(offlineHint) ?? "null");
+    if (Number.isSafeInteger(value?.owner) && value.owner > 0 && /^[a-f0-9]{64}$/.test(value.sessionId)) return value;
+  } catch {}
+}
+
+function validate(data: Session) {
+  if (!Number.isSafeInteger(data.user?.id) || data.user.id < 1 || !/^[a-f0-9]{64}$/.test(data.sessionId)) {
+    throw new Error("Could not verify your sign-in.");
+  }
+  return data;
+}
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const router = useRouter();
@@ -34,151 +52,225 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
-  const [mediaToken, setMediaToken] = useState<string | null>(null);
   const [offlineSession, setOfflineSession] = useState(false);
-  const [historyPreference, setHistoryPreference] = useState<{ userId: number; enabled: boolean }>();
+  const [offlineAvailable, setOfflineAvailable] = useState(false);
+  const [offlineUnlocked, setOfflineUnlocked] = useState(false);
+  const [offlineHistory, setHistory] = useState(false);
+  const [mediaToken, setMediaToken] = useState<string | null>(null);
+  const [vaultExists, setVaultExists] = useState(false);
+  const [legacyPending, setLegacyPending] = useState(false);
+  const [recoveryNotice, setRecoveryNotice] = useState("");
+  const generation = useRef(0);
+  const owner = useRef<number | undefined>(undefined);
+  const verified = useRef<string | undefined>(undefined);
   const userId = user?.id;
-  const offlineHistory = historyPreference?.userId === userId && !!historyPreference?.enabled;
 
-  const clearSession = useCallback(async () => {
-    const existing = getToken();
-    const owner = existing && tokenOwner(existing, true);
-    localStorage.removeItem("chatty_token");
+  const clear = useCallback(() => {
+    generation.current++;
+    owner.current = undefined;
+    verified.current = undefined;
+    setSessionId(null);
+    lockVault();
     setToken(null);
     setUser(null);
     setMediaToken(null);
     setOfflineSession(false);
-    if (owner) await Promise.all([clearOfflineAccount(owner, existing), clearQueuedMessages(owner), clearPushDevice(owner).catch(() => {})]);
+    setOfflineUnlocked(false);
+    setHistory(false);
+    setVaultExists(false);
+    setLegacyPending(false);
+    setRecoveryNotice("");
+    setOfflineAvailable(false);
   }, []);
 
-  useEffect(() => {
-    const expired = () => { void clearSession().catch(() => {}); };
-    window.addEventListener(sessionEndedEvent, expired);
-    return () => window.removeEventListener(sessionEndedEvent, expired);
-  }, [clearSession]);
+  const adopt = useCallback((data: Session) => {
+    const { user, sessionId } = validate(data);
+    if (owner.current !== user.id || (verified.current && verified.current !== sessionId)) clear();
+    const cached = hint();
+    if (cached && (cached.owner !== user.id || cached.sessionId !== sessionId)) localStorage.removeItem(offlineHint);
+    generation.current++;
+    owner.current = user.id;
+    verified.current = sessionId;
+    setSessionId(sessionId);
+    setToken(sessionId);
+    setUser(user);
+    setOfflineSession(false);
+    setOfflineAvailable(false);
+  }, [clear]);
 
   useEffect(() => {
-    const savedToken = localStorage.getItem("chatty_token");
-    if (!savedToken) {
-      setIsLoading(false);
-      return;
-    }
-    if (tokenExpiry(savedToken) <= Date.now()) {
-      void clearSession().catch(() => {}).finally(() => setIsLoading(false));
-      return;
-    }
-
-    const controller = new AbortController();
-    function current() { return !controller.signal.aborted && getToken() === savedToken; }
-    let refreshing = false;
+    const lifecycle = new AbortController();
+    let attempt: AbortController | undefined;
+    let timer: ReturnType<typeof setTimeout>;
     async function verify() {
-      if (!savedToken || !current() || refreshing) return;
-      refreshing = true;
+      clearTimeout(timer);
+      attempt?.abort();
+      const request = new AbortController();
+      attempt = request;
+      const signal = AbortSignal.any([lifecycle.signal, request.signal, AbortSignal.timeout(6000)]);
+      const started = generation.current;
       try {
-        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(6000)]);
-        const { user } = await apiFetch<{ user: User }>("/auth/me", { signal });
-        if (!current()) return;
-        setToken(savedToken);
-        setUser(user);
-        setOfflineSession(false);
-      } catch (cause) {
-        if (!current()) return;
-        if (cause instanceof ApiRequestError && cause.status < 500) return;
-        const restored = await restoreIdentity(savedToken).catch(() => undefined);
-        if (!current() || !restored) return;
-        setToken(savedToken);
-        setUser(restored);
-        setOfflineSession(true);
+        const data = validate(await readBrowserSession<User>(signal));
+        if (generation.current !== started || signal.aborted) return;
+        const pending = localStorage.getItem(pendingLogout);
+        if (pending === data.sessionId) {
+          setSessionId(pending);
+          try { await updateMediaSession(pending, "DELETE", signal); }
+          finally { if (getSessionId() === pending) setSessionId(null); }
+          if (localStorage.getItem(pendingLogout) === pending) localStorage.removeItem(pendingLogout);
+        } else {
+          if (pending && localStorage.getItem(pendingLogout) === pending) localStorage.removeItem(pendingLogout);
+          adopt(data);
+        }
+      } catch (error) {
+        if (lifecycle.signal.aborted || request.signal.aborted || started !== generation.current) return;
+        if (error instanceof ApiRequestError && error.status < 500) {
+          localStorage.removeItem(offlineHint);
+          clear();
+        } else {
+          const cached = hint();
+          if (owner.current) setOfflineSession(true);
+          else setOfflineAvailable(Boolean(cached && cached.sessionId !== localStorage.getItem(pendingLogout)));
+        }
       } finally {
-        refreshing = false;
-        if (!controller.signal.aborted) setIsLoading(false);
+        if (!lifecycle.signal.aborted && !request.signal.aborted) {
+          setIsLoading(false);
+          if (navigator.onLine && localStorage.getItem(pendingLogout)) timer = setTimeout(verify, 10000);
+        }
       }
     }
+    function expired() {
+      localStorage.removeItem(offlineHint);
+      clear();
+    }
+    function offline() { if (owner.current) setOfflineSession(true); }
+    function changed(event: StorageEvent) {
+      if (event.key !== authChange && event.key !== pendingLogout && event.key !== null) return;
+      clear();
+      void verify();
+    }
+    void Promise.all([protectLegacyQueue(), retireLegacySession()]).catch(() => {});
     void verify();
+    window.addEventListener("storage", changed);
+    window.addEventListener(sessionEndedEvent, expired);
     window.addEventListener("online", verify);
+    window.addEventListener("offline", offline);
+    window.addEventListener(retryLogout, verify);
     return () => {
-      controller.abort();
+      lifecycle.abort();
+      clearTimeout(timer);
+      window.removeEventListener("storage", changed);
+      window.removeEventListener(sessionEndedEvent, expired);
       window.removeEventListener("online", verify);
+      window.removeEventListener("offline", offline);
+      window.removeEventListener(retryLogout, verify);
     };
-  }, [clearSession]);
+  }, [adopt, clear]);
 
   useEffect(() => {
-    function handleAuthChange(event: StorageEvent) {
-      if ((event.key === "chatty_token" || event.key === null) && localStorage.getItem("chatty_token") !== token) {
-        setToken(null);
-        setUser(null);
-        setOfflineSession(false);
-      }
-    }
-    window.addEventListener("storage", handleAuthChange);
-    return () => window.removeEventListener("storage", handleAuthChange);
-  }, [token]);
+    if (!userId || !token || offlineSession || offlineUnlocked) return;
+    let cancelled = false;
+    void Promise.all([hasVault(userId), countLegacyQueue(userId), countLegacyDrafts(userId)]).then(([exists, queue, drafts]) => {
+      if (cancelled || getSessionId() !== token) return;
+      setVaultExists(exists);
+      setLegacyPending(queue + drafts > 0 || localStorage.getItem(`chatty:assistant:${userId}`) !== null);
+    }).catch(() => { if (!cancelled) setRecoveryNotice("Could not check this browser for saved messages."); });
+    return () => { cancelled = true; };
+  }, [userId, token, offlineSession, offlineUnlocked]);
 
   useEffect(() => {
-    if (!userId) return;
-    const owner = userId;
-    function updatePreference() { setHistoryPreference({ userId: owner, enabled: offlineEnabled(owner) }); }
-    function syncPreference(event: StorageEvent) {
-      if (event.key === offlinePreferenceKey(owner) || event.key === null) updatePreference();
-    }
-    updatePreference();
-    window.addEventListener(offlinePreferencesEvent, updatePreference);
-    window.addEventListener("storage", syncPreference);
-    return () => {
-      window.removeEventListener(offlinePreferencesEvent, updatePreference);
-      window.removeEventListener("storage", syncPreference);
-    };
-  }, [userId]);
-
-  useEffect(() => {
-    if (token && user && offlineHistory && !offlineSession) {
+    if (user && token && offlineUnlocked && !offlineSession) {
       void rememberIdentity({ id: user.id, token }, user).catch(() => {});
     }
-  }, [token, user, offlineHistory, offlineSession]);
+  }, [user, token, offlineUnlocked, offlineSession]);
 
-  const setOfflineHistory = useCallback(async (enabled: boolean) => {
-    if (!token || !user) return;
-    const account = { id: user.id, token };
-    if (enabled && (!window.isSecureContext || !window.indexedDB || !crypto.subtle)) {
+  useEffect(() => {
+    if (!userId || !offlineUnlocked) return;
+    const id = userId;
+    function preference(event: StorageEvent) {
+      if (event.key === offlinePreferenceKey(id)) setHistory(offlineEnabled(id));
+    }
+    window.addEventListener("storage", preference);
+    return () => window.removeEventListener("storage", preference);
+  }, [userId, offlineUnlocked]);
+
+  async function unlockOffline(passphrase: string) {
+    if (!window.isSecureContext || !window.indexedDB || !crypto.subtle) {
       throw new Error("Offline storage requires a secure connection and browser storage.");
     }
-    await setOfflineEnabled(account, enabled);
-    if (enabled) {
-      try { await rememberIdentity(account, user); }
-      catch (cause) {
-        await setOfflineEnabled(account, false).catch(() => {});
-        throw cause;
+    const started = generation.current;
+    const active = () => started === generation.current;
+    const current = verified.current && user && !offlineSession ? { owner: user.id, sessionId: verified.current } : undefined;
+    const cached = current ?? hint();
+    const offlineOwner = offlineAvailable || (offlineSession && user?.id === cached?.owner);
+    if (!cached || (!current && (!offlineOwner || cached.sessionId === localStorage.getItem(pendingLogout)))) {
+      throw new Error("Sign in online before unlocking offline storage.");
+    }
+    const key = await unlockVault(cached.owner, passphrase, !!current, active);
+    if (!active()) throw new DOMException("The session changed", "AbortError");
+    const account = { id: cached.owner, token: current?.sessionId ?? token ?? crypto.randomUUID() };
+    if (!current) setSessionId(account.token);
+    useVaultKey(account.id, key);
+    try {
+      if (current && user) {
+        const recover = async () => {
+          await migrateLegacyQueue(account);
+          const unresolved = await migrateLegacyDrafts(account);
+          const assistantRecovered = await migrateLegacyAssistant(account).then(() => true, () => false);
+          return { unresolved, assistantRecovered };
+        };
+        const { unresolved, assistantRecovered } = navigator.locks
+          ? await navigator.locks.request(`chatty-migrate-${account.id}`, recover) : await recover();
+        if (!active()) return;
+        await rememberIdentity(account, user);
+        if (!active()) return;
+        setLegacyPending(false);
+        const notices = [];
+        if (unresolved) notices.push(`${unresolved} older drafts could not be decrypted. Their saved copies were kept.`);
+        if (!assistantRecovered) notices.push("The previous assistant history could not be recovered. Its saved copy was kept.");
+        setRecoveryNotice(notices.join(" "));
+        localStorage.setItem(offlineHint, JSON.stringify(cached));
+      } else {
+        const restored = await restoreIdentity(account);
+        if (!active()) return;
+        if (!restored) throw new Error("This account has no saved offline identity. Sign in online first.");
+        owner.current = restored.id;
+        verified.current = cached.sessionId;
+        setUser(restored);
+        setToken(account.token);
+        setOfflineSession(true);
       }
+      setVaultExists(true);
+      setOfflineUnlocked(true);
+      setHistory(offlineEnabled(account.id));
+    } catch (error) {
+      if (active()) {
+        lockVault();
+        if (!current && !token) setSessionId(null);
+      }
+      throw error;
     }
-  }, [token, user]);
+  }
+
+  async function setOfflineHistory(enabled: boolean) {
+    if (!userId || !token || !offlineKey({ id: userId, token })) throw new Error("Unlock offline storage first.");
+    await setOfflineEnabled({ id: userId, token }, enabled);
+    if (getSessionId() === token) setHistory(enabled);
+  }
 
   useEffect(() => {
-    if (!token) return;
-    let timer: ReturnType<typeof setTimeout>;
-    function check() {
-      if (!token || getToken() !== token) return;
-      const remaining = tokenExpiry(token) - Date.now();
-      if (remaining <= 0) void clearSession().catch(() => {});
-      else timer = setTimeout(check, Math.min(remaining, 2147483647));
-    }
-    check();
-    return () => clearTimeout(timer);
-  }, [token, clearSession]);
-
-  useEffect(() => {
-    if (!userId || !token) return;
+    if (!userId || !token || offlineSession) return;
     const controller = new AbortController();
     let pending = false;
     let timer: ReturnType<typeof setTimeout>;
-
     async function refresh() {
       if (pending || controller.signal.aborted || !token || !navigator.onLine) return;
       clearTimeout(timer);
       pending = true;
-      let delay = 3 * 60 * 1000;
+      let delay = 180000;
       try {
         await updateMediaSession(token, "POST", controller.signal);
-        if (!controller.signal.aborted) setMediaToken(token);
+        if (!controller.signal.aborted && getSessionId() === token) setMediaToken(token);
       } catch {
         if (!controller.signal.aborted) setMediaToken(null);
         delay = 10000;
@@ -187,72 +279,53 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (!controller.signal.aborted) timer = setTimeout(refresh, delay);
       }
     }
-
-    function refreshWhenVisible() {
-      if (document.visibilityState === "visible") void refresh();
-    }
+    function visible() { if (document.visibilityState === "visible") void refresh(); }
     void refresh();
-    window.addEventListener("online", refreshWhenVisible);
-    document.addEventListener("visibilitychange", refreshWhenVisible);
+    document.addEventListener("visibilitychange", visible);
     return () => {
       controller.abort();
       clearTimeout(timer);
-      window.removeEventListener("online", refreshWhenVisible);
-      document.removeEventListener("visibilitychange", refreshWhenVisible);
+      document.removeEventListener("visibilitychange", visible);
     };
-  }, [userId, token]);
+  }, [userId, token, offlineSession]);
 
-  const login = useCallback(async (email: string, password: string, code?: string) => {
-    const data = await apiFetch<{ user: User; token: string }>("/auth/login", {
-      method: "POST",
-      body: JSON.stringify({ email, password, code })
-    });
-
-    localStorage.setItem("chatty_token", data.token);
-    setToken(data.token);
-    setUser(data.user);
-    setOfflineSession(false);
+  async function enter(path: "/auth/login" | "/auth/register", fields: object) {
+    if (owner.current && !window.dispatchEvent(new Event("chatty:before-logout", { cancelable: true }))) return;
+    generation.current++;
+    const value = await apiFetch<Session>(path, { method: "POST", body: JSON.stringify(fields) });
+    localStorage.removeItem(pendingLogout);
+    localStorage.removeItem(offlineHint);
+    clear();
+    adopt(value);
+    setIsLoading(false);
+    localStorage.setItem(authChange, crypto.randomUUID());
     router.push("/chat" + (notificationQuery(window.location.search) || contactQuery(readContactLink(window.location.search))));
-  }, [router]);
+  }
 
-  const register = useCallback(async (name: string, email: string, password: string) => {
-    const data = await apiFetch<{ user: User; token: string }>("/auth/register", {
-      method: "POST",
-      body: JSON.stringify({ name, email, password })
-    });
-
-    localStorage.setItem("chatty_token", data.token);
-    setToken(data.token);
-    setUser(data.user);
-    setOfflineSession(false);
-    router.push("/chat" + (notificationQuery(window.location.search) || contactQuery(readContactLink(window.location.search))));
-  }, [router]);
-
-  const logout = useCallback(async () => {
-    if (!token || getToken() !== token) return;
-    const offline = !navigator.onLine;
-    if (!offline) {
-      try {
-        await updateMediaSession(token, "DELETE", AbortSignal.timeout(5000));
-      } catch (cause) {
-        throw new Error("Could not confirm sign-out with the server. Try again.", { cause });
-      }
+  async function logout() {
+    if (!token || getSessionId() !== token || !userId) return;
+    if (!window.dispatchEvent(new Event("chatty:before-logout", { cancelable: true }))) return;
+    if (offlineSession || !navigator.onLine) {
+      if (verified.current) localStorage.setItem(pendingLogout, verified.current);
+      notify("Signed out on this device. Server sign-out will be retried when Chatty reconnects.");
+    } else {
+      try { await updateMediaSession(token, "DELETE", AbortSignal.timeout(5000)); }
+      catch (cause) { throw new Error("Could not confirm sign-out with the server. Try again.", { cause }); }
     }
-    if (getToken() !== token) return;
-    try { await clearSession(); }
-    finally {
-      if (offline) notify("Signed out on this browser only. The server session may still be active.");
-      router.push("/login");
-    }
-  }, [clearSession, notify, router, token]);
+    localStorage.removeItem(offlineHint);
+    clear();
+    localStorage.setItem(authChange, crypto.randomUUID());
+    if (localStorage.getItem(pendingLogout)) window.dispatchEvent(new Event(retryLogout));
+    router.push("/login");
+    await Promise.allSettled([clearOfflineHistory(userId), clearPushDevice(userId)]);
+  }
 
-  const mediaReady = Boolean(userId && token && mediaToken === token);
-  const value = useMemo(
-    () => ({ user, token, isLoading, mediaReady, offlineSession, offlineHistory, setOfflineHistory, login, register, logout, setUser }),
-    [user, token, isLoading, mediaReady, offlineSession, offlineHistory, setOfflineHistory, login, register, logout]
-  );
-
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+  return <AuthContext.Provider value={{
+    user, token, isLoading, mediaReady: Boolean(token && !offlineSession && mediaToken === token), offlineSession, offlineHistory,
+    offlineUnlocked, offlineAvailable, vaultExists, legacyPending, recoveryNotice, setOfflineHistory, unlockOffline,
+    login: (email, password, code) => enter("/auth/login", { email, password, code }),
+    register: (name, email, password) => enter("/auth/register", { name, email, password }), logout, setUser
+  }}>{children}</AuthContext.Provider>;
 }
 
 export function useAuth() {

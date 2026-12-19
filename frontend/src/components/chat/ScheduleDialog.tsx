@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { CalendarClock, X } from "lucide-react";
 import { Dialog } from "@/components/common/Dialog";
 import { EmptyState, ListSkeleton } from "@/components/common/Feedback";
-import { ApiRequestError, apiFetch, getToken, uploadedMessageInfo, uploadChatFile, type UploadedFile } from "@/lib/api";
+import { ApiRequestError, apiFetch, getSessionId, uploadedMessageInfo, uploadChatFile, type UploadedFile } from "@/lib/api";
 import { useSocket } from "@/contexts/SocketContext";
 import { useToast } from "@/contexts/ToastContext";
 
@@ -116,12 +116,12 @@ export function ScheduleDialog({ chatId, draft, onScheduled, onClose }: {
       let media: UploadedFile | null = existingMedia;
       if (picked) {
         if (upload.current?.source !== picked || upload.current.optimize !== optimize) {
-          const token = getToken();
+          const token = getSessionId();
           const selected = optimize ? await import("@/lib/media-compression").then(({ optimizeChatMedia }) => optimizeChatMedia(picked)).catch(() => picked) : picked;
-          if (!token || getToken() !== token) throw Error("Your session changed.");
+          if (!token || getSessionId() !== token) throw Error("Your session changed.");
           const kind = selected.type.startsWith("audio/") ? "audio" : /^(image|video)\//.test(selected.type) ? "media" : "document";
           const { file } = await uploadChatFile(selected, kind, AbortSignal.timeout(90000));
-          if (getToken() !== token) throw Error("Your session changed.");
+          if (getSessionId() !== token) throw Error("Your session changed.");
           upload.current = { source: picked, optimize, uploaded: file };
         }
         media = upload.current.uploaded;

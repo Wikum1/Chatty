@@ -1,3 +1,4 @@
+import { fixtureHeaders, fixtureJson } from "./browser-session-fixture.mjs";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -113,10 +114,10 @@ test("advanced AI routes use consented snapshots and preserve message access", {
   async function api(path, { token, body, status = 200, method = body ? "POST" : "GET" } = {}) {
     const result = await fetch(`http://127.0.0.1:${server.address().port}/api${path}`, {
       method, signal: AbortSignal.timeout(8000),
-      headers: { "Content-Type": "application/json", ...(token && { Authorization: `Bearer ${token}` }) }, body: body && JSON.stringify(body)
+      headers: { "Content-Type": "application/json", ...fixtureHeaders(token) }, body: body && JSON.stringify(body)
     });
     assert.equal(result.status, status, path);
-    return result.json();
+    return fixtureJson(result);
   }
   const account = (name) => api("/auth/register", { status: 201, body: { name, email: `${randomUUID()}@test.invalid`, password: randomUUID() } });
   const [alice, bob, outsider] = await Promise.all(["Alice", "Bob", "Outsider"].map(account));

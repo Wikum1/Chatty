@@ -2,7 +2,9 @@
 
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ApiRequestError, apiFetch, getToken, type UploadKind } from "@/lib/api";
+import { ApiRequestError, apiFetch, getSessionId, type UploadKind } from "@/lib/api";
+import { OfflineUnlock } from "./OfflineUnlock";
+import { Dialog } from "@/components/common/Dialog";
 import { forgetChat, offlineEnabled, rememberChats, restoreChats } from "@/lib/offline-store";
 import type { Chat, ChatPreferences, Message, User } from "@/lib/types";
 import { useAuth } from "@/contexts/AuthContext";
@@ -39,8 +41,14 @@ function getChatSortTime(chat: Chat) {
 }
 
 export function ChatLayout() {
+  const { user } = useAuth();
+  return <AccountWorkspace key={user?.id ?? "signed-out"} />;
+}
+
+function AccountWorkspace() {
   const router = useRouter();
-  const { user, token, isLoading, logout, setUser, offlineSession, offlineHistory } = useAuth();
+  const { user, token, isLoading, logout, setUser, offlineSession, offlineHistory, offlineUnlocked,
+    offlineAvailable, legacyPending, recoveryNotice } = useAuth();
   const userId = user?.id;
   const { socket } = useSocket();
   const { t } = useTheme();
@@ -61,7 +69,7 @@ export function ChatLayout() {
   const [typingText, setTypingText] = useState("");
   const [chatFilter, setChatFilter] = useState<ChatFilter>("chats");
   const [dialog, setDialog] = useState<"profile" | "account" | "group" | "details" | "stars" | "notifications" | "stories" | "calls" |
-    "assistant" | "ai-media" | "contacts" | "communities" | "folders" | "backups" | null>(null);
+    "assistant" | "ai-media" | "contacts" | "communities" | "folders" | "backups" | "outbox" | null>(null);
   const [assistantDraft, setAssistantDraft] = useState("");
   const [folderId, setFolderId] = useState<number | null>(null);
   const [contactLink, setContactLink] = useState<ReturnType<typeof readContactLink>>(null);
@@ -105,8 +113,8 @@ export function ChatLayout() {
     if (isLoading) return;
     const link = readContactLink(window.location.search);
     const notice = readNotificationLink(window.location.search);
-    if (!user) router.replace("/login" + (notificationQuery(window.location.search) || contactQuery(link)));
-    else if (link || notice) {
+    if (!user && !offlineAvailable) router.replace("/login" + (notificationQuery(window.location.search) || contactQuery(link)));
+    else if (user && (link || notice)) {
       if (notice) pendingNotificationRef.current = notice;
       if (link) {
         setContactLink(link);
@@ -114,7 +122,7 @@ export function ChatLayout() {
       }
       window.history.replaceState(window.history.state, "", window.location.pathname);
     }
-  }, [isLoading, user, router]);
+  }, [isLoading, user, router, offlineAvailable]);
 
   useEffect(() => {
     if (!userId || !token || offlineSession) return;
@@ -140,7 +148,7 @@ export function ChatLayout() {
   }, [userId, token, offlineSession, socket]);
 
   const loadChats = useCallback(async () => {
-    const session = getToken();
+    const session = getSessionId();
     if (!session) return;
     const requestId = ++chatRequestRef.current;
     const owner = user?.id;
@@ -148,17 +156,17 @@ export function ChatLayout() {
     try {
       if (!navigator.onLine) throw new Error("Offline");
       const { chats } = await apiFetch<{ chats: Chat[] }>("/chats", { signal: AbortSignal.timeout(8000) });
-      if (chatRequestRef.current !== requestId || getToken() !== session) return;
+      if (chatRequestRef.current !== requestId || getSessionId() !== session) return;
       latestLiveChats.current = { token: session, chats };
       if (owner && offlineEnabled(owner)) void rememberChats({ id: owner, token: session }, chats).catch(() => {});
       list = chats;
     } catch (cause) {
-      if (chatRequestRef.current !== requestId || getToken() !== session) return;
+      if (chatRequestRef.current !== requestId || getSessionId() !== session) return;
       if (!owner || !offlineEnabled(owner) || (cause instanceof ApiRequestError && cause.status < 500)) throw cause;
       list = await restoreChats({ id: owner, token: session });
       if (!list.length && latestLiveChats.current?.token === session) list = latestLiveChats.current.chats;
     }
-    if (chatRequestRef.current !== requestId || getToken() !== session) return;
+    if (chatRequestRef.current !== requestId || getSessionId() !== session) return;
     setChats(list);
     setListStatus("ready");
     const selectedId = viewedChatRef.current;
@@ -227,12 +235,12 @@ export function ChatLayout() {
     chatId: selectedChatId, socket, userId: user?.id, token, offlineHistory, onError: setError,
     onChatsChanged: scheduleLoadChats, onAccessLost: handleAccessLost
   });
-  const draft = useChatDraft(user?.id, selectedChatId, token);
+  const draft = useChatDraft(user?.id, selectedChatId, token, offlineUnlocked, setError);
   const onAccepted = useCallback((message: Message) => {
     applyMessages([message]);
     scheduleLoadChats();
   }, [applyMessages, scheduleLoadChats]);
-  const outbox = useMessageOutbox(user?.id, token, onAccepted, setError);
+  const outbox = useMessageOutbox(user?.id, token, offlineUnlocked, offlineSession, onAccepted, setError);
   const pendingMessages = outbox.pending.filter((message) => message.chatId === selectedChatId &&
     !messages.some((saved) => saved.clientMessageId === message.id && saved.senderId === user?.id));
 
@@ -530,10 +538,13 @@ export function ChatLayout() {
     if (!socket || !session) return;
     return lookupCallWhenConnected(socket, () => session.lookup(chatId), (active) => {
       setPendingGroupCall((current) => current === pendingGroupCall ? null : current);
-      if (active && viewedChatRef.current === chatId && getToken() === linkedToken) setCallLauncher(chatId);
+      if (active && viewedChatRef.current === chatId && getSessionId() === linkedToken) setCallLauncher(chatId);
     });
   }, [pendingGroupCall, token, selectedChatId, socket, groupSession, call, groupCall]);
 
+  if (!isLoading && !user && offlineAvailable) {
+    return <main className="auth-shell"><div className="auth-content"><h1>Open saved conversations</h1><OfflineUnlock /></div></main>;
+  }
   if (isLoading || !user) return <WorkspaceSkeleton />;
 
   function openDialogChat(chatId: number, list = chats) {
@@ -545,12 +556,19 @@ export function ChatLayout() {
     setDialog("details");
   }
 
+  const unsavedDraft = Boolean(draft.text && !offlineUnlocked);
+  const showNotice = Boolean(offlineSession || serviceStatus?.maintenance || serviceStatus?.announcement ||
+    legacyPending || recoveryNotice || unsavedDraft || outbox.pending.length);
   return (
-    <main className="workspace" data-service-notice={!!(offlineSession || serviceStatus?.maintenance || serviceStatus?.announcement)}>
-      {(offlineSession || serviceStatus?.maintenance || serviceStatus?.announcement) && <div className="service-notice" role="status">
+    <main className="workspace" data-service-notice={showNotice}>
+      {showNotice && <div className="service-notice" role="status">
         {offlineSession && <strong>{t("Offline. Showing saved conversations.")}</strong>}
         {serviceStatus?.maintenance && <strong>{t("Maintenance in progress")}</strong>}
         {serviceStatus?.announcement && <span dir="auto">{serviceStatus.announcement}</span>}
+        {legacyPending && <button className="btn-secondary" type="button" onClick={() => setDialog("profile")}>Recover drafts and unsent messages</button>}
+        {unsavedDraft && <button className="btn-secondary" type="button" onClick={() => setDialog("profile")}>Unlock storage to save this draft</button>}
+        {outbox.pending.length > 0 && <button className="btn-secondary" type="button" onClick={() => setDialog("outbox")}>Review unsent messages</button>}
+        {recoveryNotice && <span>{recoveryNotice}</span>}
       </div>}
       <div className="workspace-frame" data-conversation-open={!!selectedChat}>
         <WorkspaceNav currentUser={user} filter={chatFilter} folderOpen={!!folder}
@@ -654,6 +672,27 @@ export function ChatLayout() {
         onClose={() => setDialog(null)} onSelect={(id) => { setFolderId(id); setSearch(""); setDialog(null); }} />}
       {dialog === "backups" && <ChatBackupsDialog key={user.id} chats={chats} currentChatId={selectedChatId} user={user}
         onClose={() => setDialog(null)} />}
+      {dialog === "outbox" && <Dialog title="Unsent messages" onClose={() => setDialog(null)}>
+        {outbox.pending.length === 0 && <p>No unsent messages.</p>}
+        {outbox.pending.map((entry) => <div key={entry.id} className="queued-message">
+          <p className="whitespace-pre-wrap break-words">{entry.file?.name ?? entry.content}</p>
+          <p className="muted text-sm">{entry.failure ?? (outbox.sending === entry.id ? "Sending" : "Waiting to send")}</p>
+          <div className="feature-actions">
+            {entry.file && <button type="button" className="btn-secondary" onClick={() => {
+              const url = URL.createObjectURL(entry.file!);
+              const download = document.createElement("a");
+              download.href = url;
+              download.download = entry.file!.name;
+              download.click();
+              setTimeout(() => URL.revokeObjectURL(url), 1000);
+            }}>Save attachment</button>}
+            {entry.failure && <button type="button" className="btn-secondary" onClick={() => void outbox.recover(entry.id, true)}>Retry</button>}
+            <button type="button" className="btn-secondary" disabled={outbox.sending === entry.id} onClick={() => {
+              if (window.confirm("Discard this unsent message from this device?")) void outbox.recover(entry.id, false);
+            }}>Discard</button>
+          </div>
+        </div>)}
+      </Dialog>}
       {dialog === "profile" && <ProfileDialog user={user} onSave={updateProfile} onLogout={logout}
         onClose={() => setDialog(null)} onAccountSettings={() => setDialog("account")} onBackups={() => setDialog("backups")} adminAccess={adminAccess} />}
       {dialog === "account" && <AccountSettings preferences={notifications.preferences} onSave={notifications.save} onClose={() => setDialog(null)} />}

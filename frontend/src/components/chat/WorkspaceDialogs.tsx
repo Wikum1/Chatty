@@ -16,6 +16,7 @@ import type { Chat, ChatPreferences, PublicUser, User } from "@/lib/types";
 import { usePeopleSearch } from "./usePeopleSearch";
 import { ConversationContent, type ConversationTab } from "./AdvancedDialogs";
 import { ContactCard } from "./ContactCard";
+import { OfflineUnlock } from "./OfflineUnlock";
 
 export type ProfileFields = { name: string; username: string; about: string; avatarUrl: string };
 
@@ -108,7 +109,7 @@ export function ProfileDialog({ user, onClose, onSave, onLogout, onAccountSettin
 }) {
   const { theme, setTheme, accent, setAccent, lowData, setLowData, t } = useTheme();
   const install = usePwaInstall();
-  const { setUser, mediaReady, offlineHistory, setOfflineHistory } = useAuth();
+  const { setUser, mediaReady, offlineHistory, offlineUnlocked, offlineSession, setOfflineHistory } = useAuth();
   const [sharing, setSharing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -191,7 +192,7 @@ export function ProfileDialog({ user, onClose, onSave, onLogout, onAccountSettin
       </label>
       <p className="muted text-sm" id="low-data-hint">{t("Load media only when you choose")}</p>
       <label className="setting-check">
-        <input type="checkbox" checked={offlineHistory} disabled={busy} aria-describedby="offline-history-hint"
+        <input type="checkbox" checked={offlineHistory} disabled={busy || !offlineUnlocked || offlineSession} aria-describedby="offline-history-hint"
           onChange={async (event) => {
             setBusy(true);
             try { await setOfflineHistory(event.target.checked); setError(""); }
@@ -200,13 +201,14 @@ export function ProfileDialog({ user, onClose, onSave, onLogout, onAccountSettin
           }} />
         {t("Keep recent chat history offline")}
       </label>
-      <p className="muted text-sm" id="offline-history-hint">{t("Save recent conversations in this browser for your current session.")}</p>
+      <p className="muted text-sm" id="offline-history-hint">Save recent conversations in this browser under your offline passphrase.</p>
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="profile-actions">
         <button type="button" className="btn-secondary danger-text" disabled={busy} onClick={() => void action(onLogout)}><LogOut size={16} /> {t("Sign out")}</button>
         <button type="submit" className="btn-primary" disabled={busy}>{t(busy ? "Working…" : "Save profile")}</button>
       </div>
     </form>
+    <OfflineUnlock />
     <button type="button" className="btn-secondary mt-3" onClick={onAccountSettings} disabled={busy}>
       <Settings2 size={17} /> {t("Account settings")}
     </button>

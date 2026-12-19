@@ -7,7 +7,7 @@ import { removePushSubscriptions } from "../services/push-subscriptions.js";
 import { ApiError } from "./api-error.js";
 
 const issuer = "chatty";
-const audience = "chatty-api";
+const audience = "chatty-browser-session";
 
 export type JwtPayload = {
   userId: number;
@@ -31,19 +31,17 @@ export function signToken(payload: { userId: number; version: number }) {
 }
 
 export function verifyToken(token: string) {
-  const claims = jwt.verify(token, config.jwtSecret, { algorithms: ["HS256"] });
+  const claims = jwt.verify(token, config.jwtSecret, { algorithms: ["HS256"], issuer, audience });
   if (typeof claims !== "object" || !Number.isInteger(claims.userId) || claims.userId < 1 ||
     claims.userId > 2147483647 || !Number.isSafeInteger(claims.exp) || !Number.isSafeInteger(claims.iat) ||
-    claims.exp! <= claims.iat! || (claims.version !== undefined && (!Number.isInteger(claims.version) || claims.version < 0 || claims.version > 2147483647)) ||
-    (claims.iss !== undefined || claims.aud !== undefined) &&
-      (claims.iss !== issuer || claims.aud !== audience || typeof claims.jti !== "string")) {
+    claims.exp! <= claims.iat! || !Number.isInteger(claims.version) || claims.version < 0 ||
+    claims.version > 2147483647 || typeof claims.jti !== "string") {
     throw new ApiError(401, "INVALID_SESSION", "Invalid or expired session");
   }
-  // Older signed tokens remain valid through their original expiration.
   return {
     userId: claims.userId as number,
     exp: claims.exp!,
-    version: claims.version ?? 0,
+    version: claims.version as number,
     sessionHash: createHash("sha256").update(token).digest("hex")
   };
 }

@@ -3,7 +3,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Dialog } from "@/components/common/Dialog";
 import { useAuth } from "@/contexts/AuthContext";
-import { getToken } from "@/lib/api";
+import { getSessionId } from "@/lib/api";
 import { deleteSavedArchive, getSavedArchives, saveRestoredArchive, type SavedArchive } from "@/lib/archive-storage";
 import { archiveIdentity, collectArchive, downloadBackup, recoverArchiveFile } from "@/lib/chat-archive";
 import { openArchive, sealArchive, type ChatArchive } from "@/lib/chat-archive-format";
@@ -41,9 +41,9 @@ export function ChatBackupsDialog({ chats, currentChatId, user, onClose }: {
 
   async function run(action: (checkSession: () => void) => Promise<void>) {
     if (busy) return;
-    const session = getToken();
+    const session = getSessionId();
     const checkSession = () => {
-      if (!identity || !session || getToken() !== session) throw Error("Reload Chatty to verify your account.");
+      if (!identity || !session || getSessionId() !== session) throw Error("Reload Chatty to verify your account.");
     };
     setBusy(true);
     setError("");

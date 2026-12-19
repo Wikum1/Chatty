@@ -1,3 +1,4 @@
+import { fixtureHeaders, fixtureJson, mediaCookieHeader } from "./browser-session-fixture.mjs";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -42,17 +43,17 @@ test("close-friend stories and profile covers use owned media and scoped access"
     const response = await fetch(`http://127.0.0.1:${server.address().port}/api${path}`, {
       method, signal: AbortSignal.timeout(7000), body: body && JSON.stringify(body), headers: {
         "Content-Type": "application/json", Origin: process.env.CLIENT_URL, "X-Chatty-Media": "1",
-        ...(token && { Authorization: `Bearer ${token}` }), ...(cookie && { Cookie: cookie }), ...(range && { Range: range })
+        ...fixtureHeaders(token), ...(cookie && { Cookie: cookie }), ...(range && { Range: range })
       }
     });
     assert.equal(response.status, status, path);
     return response;
   }
   const account = (name) => call("/auth/register", { body: { name, email: randomUUID() + "@fixture.test", password: randomUUID() }, status: 201 })
-    .then((response) => response.json());
+    .then((response) => fixtureJson(response));
   const [alice, bob, other] = await Promise.all(["Alice", "Bob", "Other"].map(account));
-  const cookie = async (account) => (await call("/media/session", { token: account.token, method: "POST", status: 204 }))
-    .headers.get("set-cookie").split(";")[0];
+  const cookie = async (account) => mediaCookieHeader(
+    await call("/media/session", { token: account.token, method: "POST", status: 204 }), account.token);
   const bobCookie = await cookie(bob);
   const otherCookie = await cookie(other);
   const { chat } = await (await call("/chats/direct", { token: alice.token, body: { userId: bob.user.id }, status: 201 })).json();

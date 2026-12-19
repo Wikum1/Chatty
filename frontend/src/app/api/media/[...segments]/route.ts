@@ -14,13 +14,19 @@ async function proxyMedia(request: Request, { params }: MediaRoute) {
   const media = segments.length === 2 && ["messages", "stories", "covers", "stickers"].includes(segments[0]) && /^\d+$/.test(segments[1]);
   const mutating = request.method === "POST" || request.method === "DELETE";
   if (mutating ? !session : !media) return new Response(null, { status: 404 });
+  if (session && request.headers.has("authorization")) {
+    return Response.json({ code: "REAUTH_REQUIRED", message: "Sign in again using the updated app." }, {
+      status: 403, headers: { "Cache-Control": "private, no-store" }
+    });
+  }
 
   const base = process.env.CHATTY_API_URL || process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000/api";
   const target = `${base.replace(/\/+$/, "")}/media/${segments.join("/")}`;
   const headers = new Headers();
-  const cookie = request.headers.get("cookie")?.match(/(?:^|;\s*)(chatty_media=[A-Za-z0-9_-]{43})(?:;|$)/)?.[1];
-  if (cookie) headers.set("cookie", cookie);
-  const forwarded = session ? ["authorization", "origin", "x-chatty-media"] : ["range"];
+  const cookies = request.headers.get("cookie")?.split(";").map((value) => value.trim()).filter((value) =>
+    /^(?:chatty_media|__Host-chatty_session|chatty_session_dev)=/.test(value));
+  if (cookies?.length) headers.set("cookie", cookies.join("; "));
+  const forwarded = session ? ["origin", "x-chatty-media", "x-chatty-csrf", "x-chatty-session"] : ["origin", "range"];
   for (const name of forwarded) {
     const value = request.headers.get(name);
     if (value) headers.set(name, value);

@@ -1,3 +1,4 @@
+import { fixtureHeaders, fixtureJson, fixtureSocket } from "./browser-session-fixture.mjs";
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -44,14 +45,14 @@ test("authorization, atomic voting, rate limits, and session security", { timeou
       method,
       signal: AbortSignal.timeout(10000),
       headers: {
-        ...(token && { Authorization: `Bearer ${token}` }),
+        ...fixtureHeaders(token),
         ...((body !== undefined || raw !== undefined) && { "Content-Type": "application/json" }),
         ...headers
       },
       body: raw ?? (body === undefined ? undefined : JSON.stringify(body))
     });
     assert.equal(response.status, status ?? 200, `${method} ${path}`);
-    return { data: response.status === 204 ? undefined : await response.json(), response };
+    return { data: response.status === 204 ? undefined : await fixtureJson(response), response };
   }
 
   async function register(name) {
@@ -62,8 +63,7 @@ test("authorization, atomic voting, rate limits, and session security", { timeou
 
   async function openSocket(token, { origin, allowed = true } = {}) {
     const socket = connect(base, {
-      auth: { token }, reconnection: false, forceNew: true, autoConnect: false,
-      ...(origin && { extraHeaders: { Origin: origin } })
+      ...fixtureSocket(token, origin), reconnection: false, forceNew: true, autoConnect: false
     });
     sockets.push(socket);
     const ready = event(socket, allowed ? "connect" : "connect_error");
@@ -220,7 +220,7 @@ test("authorization, atomic voting, rate limits, and session security", { timeou
     });
   });
 
-  await t.test("JWT claim checks, legacy compatibility, expiry and durable logout", async () => {
+  await t.test("Cookie claims, expiry and durable logout", async () => {
     const wrongAudience = jwt.sign({ userId: outsider.user.id }, secret, {
       issuer: "chatty", audience: "test-other-service", expiresIn: "1m", jwtid: randomUUID()
     });
@@ -231,7 +231,8 @@ test("authorization, atomic voting, rate limits, and session security", { timeou
     }
     await openSocket(outsider.token, { origin: "https://another.test", allowed: false });
 
-    const short = jwt.sign({ userId: outsider.user.id }, secret, { expiresIn: 3 });
+    const short = jwt.sign({ userId: outsider.user.id, version: 0 }, secret,
+      { expiresIn: 3, issuer: "chatty", audience: "chatty-browser-session", jwtid: randomUUID() });
     await request("/auth/me", { token: short });
     const shortSocket = await openSocket(short);
     await event(shortSocket, "disconnect");

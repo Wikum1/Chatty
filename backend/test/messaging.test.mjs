@@ -1,3 +1,4 @@
+import { fixtureHeaders, fixtureJson, fixtureSocket } from "./browser-session-fixture.mjs";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -35,14 +36,14 @@ test("paged history, authorized search, delivery, idempotency and reconnection",
     const response = await fetch(base + "/api" + path, {
       method, signal: AbortSignal.timeout(10000),
       headers: {
-        ...(token && { Authorization: `Bearer ${token}` }),
+        ...fixtureHeaders(token),
         ...(body !== undefined && { "Content-Type": "application/json" })
       },
       body: body === undefined ? undefined : JSON.stringify(body)
     });
     if (Array.isArray(status)) assert.ok(status.includes(response.status), `${method} ${path} returned ${response.status}`);
     else assert.equal(response.status, status, `${method} ${path}`);
-    return { data: await response.json(), status: response.status };
+    return { data: await fixtureJson(response), status: response.status };
   }
   async function register(name) {
     return (await request("/auth/register", { method: "POST", status: 201,
@@ -64,7 +65,7 @@ test("paged history, authorized search, delivery, idempotency and reconnection",
     token: user.token, method: "POST", body: { messageIds }, status
   });
   const connectUser = async (token) => {
-    const socket = connect(base, { auth: { token }, forceNew: true, autoConnect: false });
+    const socket = connect(base, { ...fixtureSocket(token), forceNew: true, autoConnect: false });
     sockets.push(socket);
     const ready = event(socket, "connect");
     socket.connect();

@@ -1,3 +1,4 @@
+import { fixtureHeaders, fixtureJson } from "./browser-session-fixture.mjs";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -97,11 +98,11 @@ test("AI API keeps consent, message access and provider boundaries intact", { ti
   async function api(path, { token, body, status = 200 } = {}) {
     const res = await fetch(`http://127.0.0.1:${server.address().port}/api${path}`, {
       method: body ? "POST" : "GET", signal: AbortSignal.timeout(8000),
-      headers: { "Content-Type": "application/json", ...(token && { Authorization: `Bearer ${token}` }) },
+      headers: { "Content-Type": "application/json", ...fixtureHeaders(token) },
       body: body && JSON.stringify(body)
     });
     assert.equal(res.status, status, `${path} returned ${res.status}`);
-    return res.headers.get("content-type")?.includes("application/x-ndjson") ? res : res.json();
+    return res.headers.get("content-type")?.includes("application/x-ndjson") ? res : fixtureJson(res);
   }
 
   const account = (name) => api("/auth/register", { status: 201, body: { name, email: `${randomUUID()}@test.invalid`, password: randomUUID() } });

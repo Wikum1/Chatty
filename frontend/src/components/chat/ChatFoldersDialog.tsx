@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Dialog } from "@/components/common/Dialog";
 import { useSocket } from "@/contexts/SocketContext";
-import { apiFetch, getToken } from "@/lib/api";
+import { apiFetch, getSessionId } from "@/lib/api";
 import { getChatDisplay } from "@/lib/chat";
 import type { Chat, ChatFolder } from "@/lib/types";
 
@@ -13,14 +13,14 @@ export function useChatFolders(userId?: number) {
   const request = useRef(0);
   const invalidate = useCallback(() => { request.current++; }, []);
   const reload = useCallback(async () => {
-    const token = getToken();
+    const token = getSessionId();
     if (!userId || !token) return;
     const attempt = ++request.current;
     try {
       const { folders } = await apiFetch<{ folders: ChatFolder[] }>("/folders", { signal: AbortSignal.timeout(10000) });
-      if (attempt === request.current && getToken() === token) setData({ userId, folders, error: "" });
+      if (attempt === request.current && getSessionId() === token) setData({ userId, folders, error: "" });
     } catch (cause) {
-      if (attempt !== request.current || getToken() !== token) return;
+      if (attempt !== request.current || getSessionId() !== token) return;
       const error = cause instanceof Error ? cause.message : "Could not load folders.";
       setData((prior) => ({ userId, folders: prior?.userId === userId ? prior.folders : [], error }));
     }

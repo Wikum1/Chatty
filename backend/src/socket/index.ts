@@ -1,13 +1,13 @@
-import type { Server as HttpServer } from "node:http";
+import type { IncomingMessage, Server as HttpServer, ServerResponse } from "node:http";
 import { Server } from "socket.io";
 import { z } from "zod";
-import { config } from "../config.js";
 import { prisma } from "../prisma.js";
 import { ensureChatMember, ensurePublisher, withChatLock } from "../services/chat-access.js";
 import { createMessage, deleteMessageForEveryone, editMessage } from "../services/message.service.js";
 import { recordReceipts } from "../services/message-receipts.service.js";
 import { assertWritableService } from "../services/service-status.js";
 import { ApiError, asApiError } from "../utils/api-error.js";
+import { clientOrigin, matchesCsrf, sessionCookie } from "../utils/http-session.js";
 import { assertSessionActive, verifyToken, type JwtPayload } from "../utils/jwt.js";
 import { editMessageInput, receiptInput, sendMessageInput } from "../utils/message-input.js";
 import { requestBudget } from "../utils/rate-limit.js";
@@ -26,15 +26,21 @@ export function initSocket(server: HttpServer, callingTimeouts?: CallingTimeouts
   const presenceWrites = new Map<number, Promise<void>>();
   const handshakeBudget = requestBudget(80, 60000);
   const eventBudget = requestBudget(220, 10000);
-  const origin = new URL(config.clientUrl).origin;
   const io = new Server(server, {
-    cors: { origin, credentials: true },
+    cors: { origin: clientOrigin, credentials: true },
     maxHttpBufferSize: 128 * 1024,
     allowRequest(req, callback) {
-      const allowed = (!req.headers.origin || req.headers.origin === origin) &&
-        !handshakeBudget(req.socket.remoteAddress || "unknown").retryAfter;
+      const allowed = !handshakeBudget(req.socket.remoteAddress || "unknown").retryAfter;
       callback(allowed ? null : "Connection rejected", allowed);
     }
+  });
+  io.engine.use((req: IncomingMessage, _res: ServerResponse, next: (err?: Error) => void) => {
+    const origin = req.headers.origin;
+    const fetchSite = req.headers["sec-fetch-site"];
+    // Browsers can omit Origin on same-origin polling GETs. Upgrades carry Origin.
+    const sameOriginPoll = req.method === "GET" && !req.headers.upgrade && fetchSite === "same-origin";
+    if (origin === clientOrigin || (origin === undefined && sameOriginPoll)) return next();
+    next(new Error("Connection origin rejected"));
   });
   const calling = createCalling(io, callingTimeouts, (id) => groupCalling.busy(id));
   const groupCalling = createGroupCalls(io, calling.busy, callingTimeouts?.reconnectMs);
@@ -56,10 +62,12 @@ export function initSocket(server: HttpServer, callingTimeouts?: CallingTimeouts
   }
 
   io.use(async (socket, next) => {
-    const token = socket.handshake.auth.token;
-    if (typeof token !== "string" || token.length > 4096) return next(new Error("Socket token missing"));
+    const token = sessionCookie(socket.request);
+    const { token: bearer, csrfToken } = socket.handshake.auth;
     try {
+      if (!token || token.length > 4096 || bearer !== undefined) throw new Error();
       const session = verifyToken(token);
+      if (!matchesCsrf(csrfToken, session)) throw new Error();
       await assertSessionActive(session);
       socket.data.user = session;
       return next();

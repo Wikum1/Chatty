@@ -1,3 +1,4 @@
+import { fixtureHeaders, fixtureJson } from "./browser-session-fixture.mjs";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -21,10 +22,10 @@ test("community and channel access follows enrollment, publishing roles and bans
 
   async function api(path, { token, body, method = body ? "POST" : "GET", status = 200 } = {}) {
     const response = await fetch("http://127.0.0.1:" + server.address().port + "/api" + path, {
-      method, signal: AbortSignal.timeout(7500), headers: { "Content-Type": "application/json", ...(token && { Authorization: "Bearer " + token }) },
+      method, signal: AbortSignal.timeout(7500), headers: { "Content-Type": "application/json", ...fixtureHeaders(token) },
       body: body && JSON.stringify(body)
     });
-    const result = status === 204 ? null : await response.json();
+    const result = status === 204 ? null : await fixtureJson(response);
     assert.equal(response.status, status, path + " " + JSON.stringify(result?.code ?? result?.error ?? ""));
     return result;
   }

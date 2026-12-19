@@ -1,3 +1,4 @@
+import { fixtureHeaders, fixtureJson } from "./browser-session-fixture.mjs";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -70,8 +71,8 @@ test("AI voice, images, documents and stickers enforce consent, ownership and by
 
   async function api(path, { token, body, status = 200, method = body ? "POST" : "GET" } = {}) {
     const response = await fetch("http://127.0.0.1:" + server.address().port + "/api" + path, { method, signal: AbortSignal.timeout(12000),
-      headers: { "Content-Type": "application/json", ...(token && { Authorization: "Bearer " + token }) }, body: body && JSON.stringify(body) });
-    const result = await response.json();
+      headers: { "Content-Type": "application/json", ...fixtureHeaders(token) }, body: body && JSON.stringify(body) });
+    const result = await fixtureJson(response);
     assert.equal(response.status, status, path + " " + (result?.code ?? ""));
     return result;
   }

@@ -1,3 +1,4 @@
+import { fixtureHeaders, fixtureJson, fixtureSocket } from "./browser-session-fixture.mjs";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID, createHmac } from "node:crypto";
 import { once } from "node:events";
@@ -40,11 +41,11 @@ test("authorized calling lifecycle, endpoint ownership, reconnect and history", 
   async function api(path, { token, body, method = body ? "POST" : "GET", status = 200 } = {}) {
     const fetchResult = await fetch(base + "/api" + path, {
       method, signal: AbortSignal.timeout(10000), headers: {
-        "Content-Type": "application/json", ...(token && { Authorization: "Bearer " + token })
+        "Content-Type": "application/json", ...fixtureHeaders(token)
       }, body: body ? JSON.stringify(body) : undefined
     });
     assert.equal(fetchResult.status, status, method + " " + path);
-    return fetchResult.status === 204 ? null : fetchResult.json();
+    return fetchResult.status === 204 ? null : fixtureJson(fetchResult);
   }
 
   async function account(name) {
@@ -53,7 +54,7 @@ test("authorized calling lifecycle, endpoint ownership, reconnect and history", 
   }
 
   async function connect(account, allowed = true) {
-    const socket = socketClient(base, { auth: { token: account.token }, autoConnect: false, forceNew: true, reconnection: false });
+    const socket = socketClient(base, { ...fixtureSocket(account.token), autoConnect: false, forceNew: true, reconnection: false });
     sockets.push(socket);
     const response = event(socket, allowed ? "connect" : "connect_error");
     socket.connect();

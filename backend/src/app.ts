@@ -1,6 +1,5 @@
 import cors from "cors";
 import express from "express";
-import { config } from "./config.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 import { createAiRouter } from "./routes/ai.routes.js";
 import { authRouter } from "./routes/auth.routes.js";
@@ -20,13 +19,18 @@ import { pushRouter } from "./routes/push.routes.js";
 import { assertWritableService, readServiceStatus } from "./services/service-status.js";
 import { ApiError } from "./utils/api-error.js";
 import { rateLimit } from "./utils/rate-limit.js";
+import { checkOrigin, clientOrigin, isMutation, sessionCookie } from "./utils/http-session.js";
 
 export const app = express();
 const maintenanceExceptions = new Set(["/media/session", "/reports", "/auth/login", "/auth/logout", "/auth/password/request",
   "/auth/password/reset", "/auth/email/request", "/auth/email/verify"]);
 
 if (process.env.TRUSTED_PROXY) app.set("trust proxy", process.env.TRUSTED_PROXY);
-app.use(cors({ origin: config.clientUrl, credentials: true }));
+app.use("/api", (req, _res, next) => {
+  checkOrigin(req, isMutation(req.method) && sessionCookie(req) !== undefined);
+  next();
+});
+app.use(cors({ origin: clientOrigin, credentials: true }));
 app.use("/api", rateLimit(1200, 60000), (_req, res, next) => {
   res.set("Cache-Control", "private, no-store");
   next();

@@ -1,3 +1,4 @@
+import { fixtureHeaders, fixtureJson } from "./browser-session-fixture.mjs";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -30,10 +31,10 @@ test("authenticator setup, recovery codes, replay, session invalidation and logi
   async function api(path, { token, body, method = body ? "POST" : "GET", status = 200, agent = "Release Test Browser" } = {}) {
     const response = await fetch(`http://127.0.0.1:${server.address().port}/api/auth${path}`, {
       method, signal: AbortSignal.timeout(7500), headers: { "Content-Type": "application/json", "User-Agent": agent,
-        ...(token && { Authorization: `Bearer ${token}` }) }, body: body && JSON.stringify(body)
+        ...fixtureHeaders(token) }, body: body && JSON.stringify(body)
     });
     assert.equal(response.status, status, path);
-    return status === 204 ? null : response.json();
+    return status === 204 ? null : fixtureJson(response);
   }
   const credentials = { email: `${randomUUID()}@fixture.test`, password: "test password for MFA" };
   const { token, user } = await api("/register", { status: 201, body: { name: "MFA fixture", ...credentials } });

@@ -1,3 +1,4 @@
+import { fixtureHeaders, fixtureJson, mediaCookieHeader } from "./browser-session-fixture.mjs";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -25,17 +26,17 @@ test("scheduled media and sticker packs enforce ownership and keep shared media 
   async function call(path, { actor, body, cookie, method = body ? "POST" : "GET", status = 200, media } = {}) {
     const reply = await fetch("http://127.0.0.1:" + server.address().port + "/api" + path, {
       method, signal: AbortSignal.timeout(7500), headers: { "Content-Type": "application/json", Origin: process.env.CLIENT_URL,
-        "X-Chatty-Media": "1", ...(actor && { Authorization: "Bearer " + actor.token }), ...(cookie && { Cookie: cookie }) },
+        "X-Chatty-Media": "1", ...fixtureHeaders(actor?.token), ...(cookie && { Cookie: cookie }) },
       body: body && JSON.stringify(body)
     });
     assert.equal(reply.status, status, path);
-    return media ? reply : status === 204 ? null : reply.json();
+    return media ? reply : status === 204 ? null : fixtureJson(reply);
   }
 
   const account = (name) => call("/auth/register", { body: { name, email: randomUUID() + "@fixture.test", password: randomUUID() }, status: 201 });
   const [alice, bob, outsider] = await Promise.all(["Media author", "Media peer", "Media outsider"].map(account));
-  const session = async (actor) => (await call("/media/session", { actor, method: "POST", media: true, status: 204 }))
-    .headers.get("set-cookie").split(";")[0];
+  const session = async (actor) => mediaCookieHeader(
+    await call("/media/session", { actor, method: "POST", media: true, status: 204 }), actor.token);
   const [aliceCookie, bobCookie, outsiderCookie] = await Promise.all([alice, bob, outsider].map(session));
   const { chat } = await call("/chats/direct", { actor: alice, body: { userId: bob.user.id }, status: 201 });
   const gif = "R0lGODlhAQABAIABAAAAAP///yH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==";

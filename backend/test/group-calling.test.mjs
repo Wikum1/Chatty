@@ -1,3 +1,4 @@
+import { fixtureHeaders, fixtureJson, fixtureSocket } from "./browser-session-fixture.mjs";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -31,16 +32,16 @@ test("group calling enforces chat access, paired generations, device rebinding a
   const root = "http://127.0.0.1:" + server.address().port;
   async function api(path, { token, body, method = body ? "POST" : "GET", status = 200 } = {}) {
     const response = await fetch(root + "/api" + path, { method, signal: AbortSignal.timeout(10000), headers: {
-      "Content-Type": "application/json", ...(token && { Authorization: "Bearer " + token })
+      "Content-Type": "application/json", ...fixtureHeaders(token)
     }, body: body && JSON.stringify(body) });
     assert.equal(response.status, status, path);
-    return response.json();
+    return fixtureJson(response);
   }
 
   async function actor(name) {
     const account = await api("/auth/register", { status: 201,
       body: { name, email: randomUUID() + "@fixture.test", password: randomUUID() } });
-    const socket = socketClient(root, { auth: { token: account.token }, autoConnect: false, forceNew: true, reconnection: false });
+    const socket = socketClient(root, { ...fixtureSocket(account.token), autoConnect: false, forceNew: true, reconnection: false });
     sockets.push(socket);
     const connected = event(socket, "connect");
     socket.connect();

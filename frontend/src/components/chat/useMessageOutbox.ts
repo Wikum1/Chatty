@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ApiRequestError, apiFetch, getToken, uploadedMessageInfo, uploadChatFile, type UploadKind } from "@/lib/api";
+import { ApiRequestError, apiFetch, getSessionId, uploadedMessageInfo, uploadChatFile, type UploadKind } from "@/lib/api";
 import { listQueuedMessages, removeQueuedMessage, saveQueuedMessage, type QueuedMessage } from "@/lib/messageQueue";
 import type { Message } from "@/lib/types";
 
@@ -7,11 +7,11 @@ type QueueInput = { chatId: number; content: string; file?: File; kind?: UploadK
   type?: QueuedMessage["type"]; attachmentId?: string };
 type Worker = { userId: number; changed: () => void };
 
-async function sendQueuedMessage(entry: QueuedMessage, token: string, signal: AbortSignal) {
+async function sendQueuedMessage(entry: QueuedMessage, token: string, signal: AbortSignal, persistent = true) {
   let message = entry;
   function ensureCurrentAccount() {
     signal.throwIfAborted();
-    if (getToken() !== token) throw new DOMException("The account changed", "AbortError");
+    if (getSessionId() !== token) throw new DOMException("The account changed", "AbortError");
   }
   for (let attempt = 0; attempt < 2; attempt++) {
     ensureCurrentAccount();
@@ -20,7 +20,7 @@ async function sendQueuedMessage(entry: QueuedMessage, token: string, signal: Ab
       ensureCurrentAccount();
       message = { ...message, ...uploadedMessageInfo(file, message.kind === "voice" ? "Voice message" : undefined) };
       // Keep the upload ID across timeouts so a committed send can be replayed exactly.
-      await saveQueuedMessage(message, token);
+      if (persistent) await saveQueuedMessage(message, token);
     }
     try {
       ensureCurrentAccount();
@@ -37,7 +37,7 @@ async function sendQueuedMessage(entry: QueuedMessage, token: string, signal: Ab
       if (attempt === 0 && message.file && message.attachmentId &&
         error instanceof ApiRequestError && error.code === "INVALID_ATTACHMENT") {
         message = { ...message, attachmentId: undefined };
-        await saveQueuedMessage(message, token);
+        if (persistent) await saveQueuedMessage(message, token);
         continue;
       }
       throw error;
@@ -46,19 +46,20 @@ async function sendQueuedMessage(entry: QueuedMessage, token: string, signal: Ab
   throw new Error("Could not send attachment");
 }
 
-export function useMessageOutbox(userId: number | undefined, token: string | null, onAccepted: (message: Message) => void,
+export function useMessageOutbox(userId: number | undefined, token: string | null, unlocked: boolean, offlineSession: boolean, onAccepted: (message: Message) => void,
   onError: (text: string) => void) {
-  const [rows, setRows] = useState<{ owner: number; messages: QueuedMessage[] }>();
+  const [rows, setRows] = useState<{ token: string; messages: QueuedMessage[] }>();
   const [sending, setSending] = useState<string | null>(null);
   const [online, setOnline] = useState(true);
   const worker = useRef<Worker | null>(null);
 
   useEffect(() => {
-    if (!userId || !token) return;
+    if (!userId || !token || !unlocked) return;
     const account = userId;
+    const identity = { id: account, token };
     const controller = new AbortController();
     const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel("chatty-outbox") : null;
-    const active = () => !controller.signal.aborted && getToken() === token;
+    const active = () => !controller.signal.aborted && getSessionId() === token;
     let timer: ReturnType<typeof setTimeout>;
     let busy = false;
     let rerun = false;
@@ -68,8 +69,8 @@ export function useMessageOutbox(userId: number | undefined, token: string | nul
 
     async function refresh() {
       const sequence = ++readNumber;
-      const messages = await listQueuedMessages(account);
-      if (active() && sequence === readNumber) setRows({ owner: account, messages });
+      const messages = await listQueuedMessages(identity);
+      if (active() && sequence === readNumber) setRows({ token: identity.token, messages });
       return messages;
     }
 
@@ -81,12 +82,12 @@ export function useMessageOutbox(userId: number | undefined, token: string | nul
     async function sendAvailable() {
       const available = await refresh();
       for (const entry of available) {
-        if (!active() || !navigator.onLine) break;
+        if (!active() || offlineSession || !navigator.onLine) break;
         if (entry.failure) continue;
         setSending(entry.id);
         try {
           const message = await sendQueuedMessage(entry, token!, controller.signal);
-          await removeQueuedMessage(entry.id);
+          await removeQueuedMessage(identity, entry.id);
           retryUntil = 0;
           backoff = 1500;
           if (active()) onAccepted(message);
@@ -102,7 +103,7 @@ export function useMessageOutbox(userId: number | undefined, token: string | nul
             break;
           }
           // Reload to keep an upload ID already persisted during this attempt.
-          const saved = (await listQueuedMessages(account)).find(({ id }) => id === entry.id);
+          const saved = (await listQueuedMessages(identity)).find(({ id }) => id === entry.id);
           if (saved && active()) await saveQueuedMessage({ ...saved, failure: error.message }, token!);
           channel?.postMessage(account);
         } finally {
@@ -117,7 +118,7 @@ export function useMessageOutbox(userId: number | undefined, token: string | nul
       if (busy) { rerun = true; return; }
       busy = true;
       try {
-        if (!navigator.onLine) {
+        if (offlineSession || !navigator.onLine) {
           await refresh();
         } else if (navigator.locks) {
           await navigator.locks.request(`chatty-outbox-${account}`, { ifAvailable: true }, async (lock) => {
@@ -162,13 +163,20 @@ export function useMessageOutbox(userId: number | undefined, token: string | nul
       window.removeEventListener("online", connectivity);
       window.removeEventListener("offline", connectivity);
     };
-  }, [userId, token, onAccepted, onError]);
+  }, [userId, token, unlocked, offlineSession, onAccepted, onError]);
 
   async function enqueue(input: QueueInput) {
-    if (!userId || !token || getToken() !== token) return false;
+    if (!userId || !token || getSessionId() !== token) return false;
     try {
       if (input.file && input.file.size > 50 * 1024 * 1024) throw new Error("File must be 50MB or smaller");
-      await saveQueuedMessage({ ...input, id: crypto.randomUUID(), userId, createdAt: Date.now(), type: input.type ?? "TEXT" }, token);
+      const entry = { ...input, id: crypto.randomUUID(), userId, createdAt: Date.now(), type: input.type ?? "TEXT" } as QueuedMessage;
+      if (!unlocked) {
+        if (offlineSession || !navigator.onLine) throw new Error("Unlock offline storage to queue this message.");
+        const message = await sendQueuedMessage(entry, token, AbortSignal.timeout(105000), false);
+        if (getSessionId() === token) onAccepted(message);
+        return true;
+      }
+      await saveQueuedMessage(entry, token);
       if (worker.current?.userId === userId) worker.current.changed();
       return true;
     } catch (error) {
@@ -178,17 +186,23 @@ export function useMessageOutbox(userId: number | undefined, token: string | nul
   }
 
   async function recover(id: string, retry: boolean) {
-    if (!userId || !token || getToken() !== token || sending === id) return;
+    if (!userId || !token || !unlocked || getSessionId() !== token || sending === id) return;
     try {
-      const entry = (await listQueuedMessages(userId)).find((item) => item.id === id);
-      if (!entry) return;
-      if (retry) await saveQueuedMessage({ ...entry, failure: undefined }, token);
-      else await removeQueuedMessage(id);
+      const account = { id: userId, token };
+      const update = async () => {
+        if (getSessionId() !== account.token) return;
+        const entry = (await listQueuedMessages(account)).find((item) => item.id === id);
+        if (!entry) return;
+        if (retry) await saveQueuedMessage({ ...entry, failure: undefined }, account.token);
+        else await removeQueuedMessage(account, id);
+      };
+      if (navigator.locks) await navigator.locks.request(`chatty-outbox-${userId}`, update);
+      else await update();
       if (worker.current?.userId === userId) worker.current.changed();
     } catch {
       onError("Could not update the queued message");
     }
   }
 
-  return { pending: rows && rows.owner === userId ? rows.messages : [], enqueue, recover, sending, online };
+  return { pending: unlocked && rows?.token === token ? rows.messages : [], enqueue, recover, sending, online: online && !offlineSession };
 }
