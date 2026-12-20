@@ -109,29 +109,46 @@ chatty/
 
 ## Step 1 — Create MySQL Database
 
-Open MySQL terminal or phpMyAdmin SQL tab and run:
+For a new installation, open the MySQL terminal or phpMyAdmin SQL tab as a
+database administrator and run `database/init.sql` to create `chatty_db`.
+Create a dedicated account for Chatty. Choose a username and a unique,
+randomly generated password, then replace both placeholders in the following
+SQL before executing it.
 
 ```sql
-CREATE DATABASE IF NOT EXISTS chatty_db
-  CHARACTER SET utf8mb4
-  COLLATE utf8mb4_unicode_ci;
-
-CREATE USER IF NOT EXISTS 'chatty_user'@'localhost' IDENTIFIED BY 'chatty_password';
-GRANT ALL PRIVILEGES ON chatty_db.* TO 'chatty_user'@'localhost';
-FLUSH PRIVILEGES;
+CREATE USER IF NOT EXISTS 'YOUR_DB_USER'@'localhost' IDENTIFIED BY 'YOUR_DB_PASSWORD';
+GRANT ALL PRIVILEGES ON chatty_db.* TO 'YOUR_DB_USER'@'localhost';
 ```
 
-If you use XAMPP and root has no password, you can also use this DATABASE_URL:
+Use the same username and password in the database connection URL. Percent-encode
+the username and password components if they contain URL-reserved characters.
+With XAMPP, use the administrative account to provision the dedicated Chatty
+account.
 
-```env
-DATABASE_URL="mysql://root:@localhost:3306/chatty_db"
-```
+Existing installations can continue using their current database, account and
+private environment file. Account creation and password changes are separate
+administrative operations.
 
 ## Step 2 — Setup Backend
+
+For a new installation, copy the environment template.
 
 ```bash
 cd backend
 cp .env.example .env
+```
+
+For a new installation, replace the database username and URL-encoded password
+placeholders in the private `backend/.env`:
+
+```env
+DATABASE_URL=mysql://YOUR_DB_USER:YOUR_URL_ENCODED_DB_PASSWORD@localhost:3306/chatty_db
+```
+
+Set a unique JWT signing secret in that file before starting the backend.
+Continue with the existing setup commands.
+
+```bash
 npm install
 npx prisma generate
 npx prisma migrate dev --name init
@@ -175,6 +192,28 @@ http://localhost:3000
 4. Start chat.
 5. Send messages.
 6. Check real-time messages and online status.
+
+## Public repository preparation
+
+- Before publishing, verify whether any installation still uses the fixed
+  database password from earlier development instructions. Rotate that password
+  on each affected installation and update its private connection URL. Once the
+  historical development password is unused or rotated everywhere, its presence
+  in Git history alone requires no credential-related history cleanup.
+- In GitHub **Settings → Emails**, enable **Keep my email addresses private** and
+  copy the GitHub-provided noreply address. From this repository's root, replace
+  the placeholder and run:
+
+  ```bash
+  git config --local user.email "YOUR_GITHUB_NOREPLY_EMAIL"
+  ```
+
+  This configures future commits in this repository. Existing commits retain
+  their author and committer email addresses. Review their public visibility
+  before publishing.
+- Review the tracked screenshots in `artifacts/milestone-4/` for private user
+  data. Git ignore rules protect new local artifacts, while already tracked
+  screenshots remain part of the repository and its history.
 
 ## Private chat attachments
 

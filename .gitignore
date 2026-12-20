@@ -12,12 +12,61 @@ coverage/
 .env
 .env.*
 !.env.example
+.envrc
 
 # Uploaded files
-backend/uploads/
+uploads/
 
-# Logs
+# Generated artifacts and screenshots
+/artifacts/
+screenshots/
+test-results/
+playwright-report/
+*.screenshot.png
+
+# Local database files, backups and dumps
+backup/
+backups/
+dump/
+dumps/
+*.bak
+*.backup
+*.dump
+*.dmp
+*.sql.gz
+*.sql.zip
+*.sql.bz2
+*.sql.xz
+*.sql.zst
+*.sql.7z
+*.sql.tar.gz
+*.dump.gz
+*.backup.gz
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.sqlite-shm
+*.sqlite-wal
+*.sqlite3-shm
+*.sqlite3-wal
+*.sql
+!/database/init.sql
+!/backend/prisma/updates/**/*.sql
+!/backend/prisma/migrations/**/*.sql
+
+# Logs and temporary test files
 *.log
+*.log.*
+logs/
+*.tmp
+*.temp
+tmp/
+.tmp/
+/backend/test/.m*-*.mjs
+/frontend/test/.m*-*.mjs
+/backend/prisma/.m*-baseline.prisma
 
 # TypeScript
 *.tsbuildinfo
@@ -32,3 +81,23 @@ Thumbs.db
 
 # Local agent files
 .agents/
+.codex/
+
+# Sensitive local files
+.aws/
+.ssh/
+.secrets/
+.npmrc
+.pypirc
+.netrc
+_netrc
+.git-credentials
+credentials.json
+secrets.json
+service-account*.json
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
