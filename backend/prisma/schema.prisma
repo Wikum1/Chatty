@@ -32,6 +32,19 @@ enum ScheduleState {
   FAILED
 }
 
+enum PushJobKind {
+  MESSAGE
+  CALL
+}
+
+enum PushJobState {
+  PENDING
+  RUNNING
+  SUCCEEDED
+  SKIPPED
+  FAILED
+}
+
 enum AccountTokenPurpose {
   VERIFY_EMAIL
   RESET_PASSWORD
@@ -193,6 +206,35 @@ model PushSubscription {
 
   @@index([userId, sessionExpires])
   @@index([sessionHash])
+}
+
+model PushJob {
+  id                      String       @id @db.Char(64)
+  kind                    PushJobKind
+  state                   PushJobState @default(PENDING)
+  chatId                  Int
+  actorId                 Int
+  messageId               Int?
+  callId                  String?      @db.Char(36)
+  groupCall               Boolean      @default(false)
+  recipientId             Int?
+  subscriptionId          String?      @db.Char(36)
+  subscriptionUpdatedAt   DateTime?
+  subscriptionFingerprint String?     @db.Char(64)
+  cursor                  String?      @db.Char(36)
+  attempts                Int          @default(0)
+  availableAt             DateTime     @default(now())
+  expiresAt               DateTime
+  leaseToken              String?      @db.Char(36)
+  leaseUntil              DateTime?
+  finishedAt              DateTime?
+  failureCode             String?      @db.VarChar(32)
+  createdAt               DateTime     @default(now())
+
+  @@index([state, availableAt, id])
+  @@index([state, leaseUntil, id])
+  @@index([state, expiresAt, id])
+  @@index([finishedAt])
 }
 
 model MfaRecoveryCode {

@@ -8,6 +8,7 @@ import { nextMessageVersion } from "./message-version.js";
 import { publicPresence } from "./profile-visibility.js";
 import { findGroupMentions } from "./mentions.js";
 import { availableUpload } from "./attachment-storage.js";
+import { enqueueMessagePush } from "./web-push.js";
 
 const mediaInfo = { select: { fileName: true, mimeType: true, size: true } } as const;
 const revisionLimit = 20;
@@ -179,6 +180,9 @@ export async function writeMessage(tx: Prisma.TransactionClient, input: Pick<Pri
   if (members.length) {
     await tx.messageReceipt.createMany({ data: members.map(({ userId }) => ({ messageId: created.id, userId })) });
   }
+  // A committed message, including a scheduled send, always commits its push
+  // outbox entry in the same transaction when push is enabled.
+  await enqueueMessagePush(tx, created);
   return presentMessage(await tx.message.findUniqueOrThrow({ where: { id: created.id }, include: messageInclude }));
 }
 

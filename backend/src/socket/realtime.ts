@@ -3,7 +3,6 @@ import type { Prisma } from "@prisma/client";
 import { authorizeChatAction, withChatLock } from "../services/chat-access.js";
 import { messageInclude, presentMessage } from "../services/message.service.js";
 import { prisma } from "../prisma.js";
-import { queuePush } from "../services/web-push.js";
 
 let io: Server | undefined;
 let terminateBlockedCall: ((chatId: number, actorId: number) => void) | undefined;
@@ -98,7 +97,6 @@ export async function publishMessage(message: { id: number; chatId: number }, ev
     if (event === "receive_message") events.push({ event: "chat_updated", payload: { chatId: current.chatId, message: safe } });
     return events;
   }, { actorId });
-  if (event === "receive_message") queuePush((delivery) => delivery.message(message.chatId, message.id));
 }
 
 export async function publishReceipts(result: { chatId: number; userId: number; messageIds: number[]; unreadCount: number }) {

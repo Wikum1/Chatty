@@ -24,10 +24,20 @@ const {
   browserPushEndpoint,
   browserPushKeys,
   createPushDelivery,
+  enqueueCallPush,
   hashPushValue,
   pushConfiguration,
   validateVapid
 } = await import("../dist/services/web-push.js");
+const { claimPushJobs, runPushJob } = await import("../dist/services/push-job-queue.js");
+
+async function drain(processor) {
+  while (true) {
+    const jobs = await claimPushJobs(6);
+    if (!jobs.length) return;
+    await Promise.all(jobs.map((job) => runPushJob(job, processor)));
+  }
+}
 
 const event = (target, name) => once(target, name, { signal: AbortSignal.timeout(9000) });
 
@@ -190,12 +200,16 @@ test("Web Push validates VAPID/endpoints, enforces isolation and rotation, and d
   const delivered = [];
   const delivery = createPushDelivery(pushConfiguration(), async (target, payload, options) => {
     delivered.push({ endpoint: target.endpoint, payload: JSON.parse(payload), options });
-  });
+  }, () => true);
+  async function invite(chatId, callerId, recipients, callId, group = false, processor = delivery) {
+    await enqueueCallPush(chatId, callerId, recipients, callId, Date.now() + 30_000, group);
+    await drain(processor);
+  }
 
   const { chat } = await api("/chats/direct", alice, { body: { userId: bob.user.id }, status: 201 });
   const secretText = "Confidential meeting code 9481";
-  const { message: m1 } = await api("/messages", bob, { body: { chatId: chat.id, content: secretText }, status: 201 });
-  await delivery.message(chat.id, m1.id);
+  await api("/messages", bob, { body: { chatId: chat.id, content: secretText }, status: 201 });
+  await drain(delivery);
 
   assert.equal(delivered.length, 1);
   assert.equal(delivered[0].endpoint, rotatedEndpoint);
@@ -209,52 +223,58 @@ test("Web Push validates VAPID/endpoints, enforces isolation and rotation, and d
     method: "PATCH", body: { messages: true, calls: true, previews: true }
   });
   delivered.length = 0;
-  await delivery.message(chat.id, m1.id);
+  await drain(delivery);
+  assert.equal(delivered.length, 0, "A delivered message cannot be enqueued again by preference changes");
+  await api("/messages", bob, { body: { chatId: chat.id, content: secretText }, status: 201 });
+  await drain(delivery);
   assert.equal(delivered.length, 1);
   assert.equal(delivered[0].payload.body, secretText);
 
   await api("/chats/" + chat.id + "/expiration", bob, { method: "PATCH", body: { seconds: 3600 } });
-  const { message: disappearing } = await api("/messages", bob, { body: { chatId: chat.id, content: "Ephemeral secret" }, status: 201 });
+  await api("/messages", bob, { body: { chatId: chat.id, content: "Ephemeral secret" }, status: 201 });
   delivered.length = 0;
-  await delivery.message(chat.id, disappearing.id);
+  await drain(delivery);
   assert.equal(delivered.length, 1);
   assert.equal(delivered[0].payload.body, "Open Chatty to read your message.");
   await api("/chats/" + chat.id + "/expiration", bob, { method: "PATCH", body: { seconds: null } });
 
-  const { message: structured } = await api("/messages", bob, {
+  await api("/messages", bob, {
     body: { chatId: chat.id, content: JSON.stringify({ kind: "poll", question: "Secret poll", options: ["Yes", "No"] }) }, status: 201
   });
   delivered.length = 0;
-  await delivery.message(chat.id, structured.id);
+  await drain(delivery);
   assert.equal(delivered.length, 1);
   assert.equal(delivered[0].payload.body, "Open Chatty to read your message.");
 
   // Muting chat suppresses delivery
+  await api("/messages", bob, { body: { chatId: chat.id, content: "Muted fixture" }, status: 201 });
   await api("/chats/" + chat.id + "/preferences", alice, { method: "PATCH", body: { isMuted: true } });
   delivered.length = 0;
-  await delivery.message(chat.id, m1.id);
+  await drain(delivery);
   assert.equal(delivered.length, 0);
   await api("/chats/" + chat.id + "/preferences", alice, { method: "PATCH", body: { isMuted: false } });
 
   // Blocking suppresses delivery
+  await api("/messages", bob, { body: { chatId: chat.id, content: "Blocked fixture" }, status: 201 });
   await api("/users/block/" + bob.user.id, alice, { method: "POST" });
   delivered.length = 0;
-  await delivery.message(chat.id, m1.id);
+  await drain(delivery);
   assert.equal(delivered.length, 0);
   await api("/users/block/" + bob.user.id, alice, { method: "DELETE" });
 
   // Opt out of message alerts while keeping call alerts
+  await api("/messages", bob, { body: { chatId: chat.id, content: "Opt-out fixture" }, status: 201 });
   await api("/push/subscriptions/" + created.subscription.id, alice, {
     method: "PATCH", body: { messages: false, calls: true, previews: true }
   });
   delivered.length = 0;
-  await delivery.message(chat.id, m1.id);
+  await drain(delivery);
   assert.equal(delivered.length, 0);
 
   // Call alerts (direct & group) + Socket.IO integration
   const callId = randomUUID();
   delivered.length = 0;
-  await delivery.call(chat.id, bob.user.id, [alice.user.id], callId, Date.now() + 30_000, false);
+  await invite(chat.id, bob.user.id, [alice.user.id], callId);
   assert.equal(delivered.length, 1);
   assert.equal(delivered[0].payload.kind, "call");
   assert.equal(delivered[0].payload.title, "Incoming Chatty call");
@@ -264,7 +284,7 @@ test("Web Push validates VAPID/endpoints, enforces isolation and rotation, and d
 
   const { chat: group } = await api("/chats/group", bob, { body: { title: "Secret Group", memberIds: [alice.user.id, carol.user.id] }, status: 201 });
   delivered.length = 0;
-  await delivery.call(group.id, bob.user.id, [alice.user.id, carol.user.id], randomUUID(), Date.now() + 30_000, true);
+  await invite(group.id, bob.user.id, [alice.user.id, carol.user.id], randomUUID(), true);
   assert.equal(delivered.length, 1);
   assert.equal(delivered[0].payload.title, "Incoming Chatty group call");
   assert.equal(JSON.stringify(delivered[0].payload).includes("Secret Group"), false);
@@ -279,13 +299,19 @@ test("Web Push validates VAPID/endpoints, enforces isolation and rotation, and d
   });
   assert.equal(startReply.ok, true, startReply.code + " " + startReply.messageText);
   await incoming;
-  await bobSock.timeout(8000).emitWithAck("call:end", { id: startReply.call.id, device: bobDev });
+  const ended = await bobSock.timeout(8000).emitWithAck("call:end", {
+    id: startReply.call.id, device: bobDev, reason: "cancelled"
+  });
+  assert.equal(ended.ok, true);
+  const beforeEndedCall = delivered.length;
+  await drain(createPushDelivery(pushConfiguration(), async () => { delivered.push("unexpected"); }, hub.isPushInviteActive));
+  assert.equal(delivered.length, beforeEndedCall, "Ended calls must not be replayed");
 
   // 410 Gone from push service removes stale subscription
   const goneDelivery = createPushDelivery(pushConfiguration(), async () => {
     throw Object.assign(new Error("Gone"), { statusCode: 410 });
-  });
-  await goneDelivery.call(chat.id, bob.user.id, [alice.user.id], randomUUID(), Date.now() + 30_000, false);
+  }, () => true);
+  await invite(chat.id, bob.user.id, [alice.user.id], randomUUID(), false, goneDelivery);
   assert.equal((await api("/push/subscriptions", alice)).subscriptions.length, 0);
 
   // Logout removes active session's push subscription

@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { Server, Socket } from "socket.io";
 import { prisma } from "../prisma.js";
-import { queuePush } from "../services/web-push.js";
+import { enqueueCallPush, type CallInvite } from "../services/web-push.js";
 import { authorizeChatAction, withChatLock } from "../services/chat-access.js";
 import { ApiError } from "../utils/api-error.js";
 import type { JwtPayload } from "../utils/jwt.js";
@@ -175,7 +175,7 @@ export function createCalling(io: Server, {
       return { call: snapshot(call, callerId) };
     });
     const invite = target;
-    if (invite) queuePush((delivery) => delivery.call(input.chatId, callerId, [invite.userId], input.id, invite.expires));
+    if (invite) await enqueueCallPush(input.chatId, callerId, [invite.userId], input.id, invite.expires);
     return result;
   }
 
@@ -307,6 +307,12 @@ export function createCalling(io: Server, {
 
   return {
     start, accept, end, signal, resume, disconnected, close, busy: (userId: number) => byUser.has(userId),
+    hasInvite(invite: CallInvite) {
+      const call = active.get(invite.callId);
+      return !shuttingDown && !!call && !call.callee && call.chatId === invite.chatId &&
+        call.callerId === invite.actorId && call.calleeId === invite.recipientId &&
+        call.startedAt + ringMs === invite.expiresAt.getTime();
+    },
     block(chatId: number, actorId: number) {
       const call = byUser.get(actorId);
       if (call?.chatId === chatId) finish(call, "blocked");

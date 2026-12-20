@@ -4,11 +4,13 @@ import { app } from "./app.js";
 import { prisma } from "./prisma.js";
 import { initSocket } from "./socket/index.js";
 import { startMessageMaintenance } from "./services/scheduled-messages.service.js";
+import { startPushDelivery } from "./services/web-push.js";
 
 const server = http.createServer(app);
 const io = initSocket(server);
 
 let stopMaintenance: ReturnType<typeof startMessageMaintenance> | undefined;
+let stopPushDelivery: ReturnType<typeof startPushDelivery> | undefined;
 
 let isShuttingDown = false;
 
@@ -42,11 +44,10 @@ async function shutdown(reason: string, exitCode = 0) {
     }
   }
 
-  await cleanup("Message maintenance", async () => {
-    if (stopMaintenance) {
-      await stopMaintenance();
-    }
-  });
+  await Promise.all([
+    cleanup("Message maintenance", () => stopMaintenance?.()),
+    cleanup("Push worker", () => stopPushDelivery?.())
+  ]);
 
   await cleanup("Active calls", () => io.drainCalls());
   await cleanup("Socket.IO", () => io.close());
@@ -72,6 +73,7 @@ async function bootstrap() {
 
     server.listen(config.port, config.bindHost, () => {
       stopMaintenance = startMessageMaintenance();
+      stopPushDelivery = startPushDelivery(io.isPushInviteActive);
 
       console.log(`[Chatty] API running on port ${config.port}`);
 

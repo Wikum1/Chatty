@@ -406,7 +406,10 @@ pins and expiration. Group changes to those settings require an admin.
 
 The API processes scheduled messages and expiration while it is running. It
 catches up after a restart and checks chat membership and blocking again when
-a scheduled message is due. Disappearing-message timers apply to future sends.
+a scheduled message is due. The persistent schedule is marked sent in the
+same chat-locked transaction as the message and its push job, when push is
+enabled. Concurrent maintenance passes and restarts therefore use the existing
+message and schedule state. Disappearing-message timers apply to future sends.
 An expired attachment becomes unavailable through its message immediately.
 
 Browser notifications and sounds work while Chatty is open. The browser must
@@ -523,9 +526,10 @@ Choose **Update and reload** when an application update is ready. If the server 
 
 1. Keep Web Push disabled by leaving all three VAPID settings unset. Confirm the administration update is applied and take a verified database backup. Rehearse the upgrade against a disposable copy of the M17 database.
 2. Apply `backend/prisma/updates/20261210_web_push.sql` once, then check that the resulting table, indexes, and foreign key match `backend/prisma/schema.prisma`. If DDL fails partway through, inspect the schema and reconcile it before enabling push or rerunning the update.
-3. Generate the Prisma client from the current schema and rebuild the backend. Verify logout, device revocation, password reset, MFA changes, account deletion, and suspension before enabling push. These operations support the M17 schema while push is disabled. When the push table exists, they still remove the affected subscriptions with push disabled.
+3. For M19.4, apply `backend/prisma/updates/20261221_durable_push_jobs.sql` once after M18, while the backend is stopped. It creates the indexed `PushJob` table without changing existing records. Verify schema compatibility on a disposable database before applying the migration to the target database.
+4. Generate the Prisma client from the current schema and rebuild the backend. Verify logout, device revocation, password reset, MFA changes, account deletion, and suspension before enabling push. These operations support the M17 schema while push is disabled. When the push table exists, they still remove the affected subscriptions with push disabled.
 
-For rollback, unset all three VAPID settings and restart the backend instances to stop push delivery. Roll back the application first and leave the additive table in place. Keep the current account and session records so completed revocations stay effective. If the table must be removed later, back up the schema and data first, stop all application versions that use it, and verify the procedure on a disposable database. Removing the table requires users to enable push again after it is recreated.
+For rollback, unset all three VAPID settings and restart the backend instances to stop push delivery. Roll back the application first and leave the additive tables in place. Keep the current account and session records so completed revocations stay effective. Pending M19.4 jobs retain their original expiration and can be skipped when push is disabled. Removal of the subscription table requires users to enable push again after it is recreated.
 
 Set all three VAPID variables in `backend/.env` using a `mailto:` or `https:` contact subject and a matching P-256 keypair (for example via `npx web-push generate-vapid-keys`):
 
@@ -540,11 +544,60 @@ CHATTY_VAPID_PRIVATE_KEY=...
 - **Per-account isolation and rotation**: The browser stores recovery settings in IndexedDB for the authenticated session. Signing out, revoking a session, resetting a password, changing MFA, suspending an account, or switching accounts isolates or removes the subscription. Rotation keeps the recovery record until an authenticated page can reconcile it on reconnect. The relay’s `404` or `410` removes the stale server row. A browser enrolled before recovery settings were stored needs one successful sync while its server row exists to enable automatic recovery.
 - **Safe deep links**: Selecting a push notification navigates to `/chat?open=<chatId>&via=message` or `/chat?open=<chatId>&via=call` only when the local device matches the target subscription, and preserves the destination across `/login` if authentication is required.
 
-### Delivery recovery and M19 durability
+### Durable delivery and retry worker
 
-The backend pages through eligible devices and gives each a first attempt before retrying transient failures. It makes at most two retries per device and respects the relay’s `Retry-After` within the notification’s remaining lifetime. Queue saturation and incomplete delivery are logged without subscription or message details. [Web Push protocol](https://www.rfc-editor.org/rfc/rfc8030.html)
+The backend stores push work in MySQL using `PushJob`. New message outbox
+entries commit atomically with messages, including scheduled and forwarded
+messages. Live call invites enqueue work for their original recipients.
+Expansion pages through eligible subscriptions in batches of 120 and
+transactionally stores individual device jobs and the next cursor. Deterministic
+job IDs suppress repeated enqueueing and repeated expansion pages.
 
-Queued deliveries and pending retries live in the backend process. A restart loses that work, and an overloaded process rejects new jobs once its bounded queue fills. M19 should define durable queue storage and replay of unexpired jobs, retaining recipient authorization checks and notification IDs across restarts.
+The native worker claims rows by conditional database updates, runs at most
+six work items concurrently per instance, and leases claimed rows for 30
+seconds. It renews the lease before relay transmission. An expired lease
+returns to eligibility until the attempt limit is reached. Restarting the
+backend resumes eligible pending work. Graceful shutdown stops claiming and
+waits for in-flight work before disconnecting Prisma.
+
+Transient network failures and relay 408, 429 and 5xx responses receive up to
+three total attempts with exponential backoff and jitter. A relay's
+`Retry-After` is respected within the notification deadline. Permanent
+responses are terminal, and 404/410 responses remove the matching stale
+registration using conditional deletion. Message jobs expire after at most
+two minutes, or earlier for disappearing messages. Call jobs expire at the
+invite deadline. Independent device jobs allow healthy devices to proceed
+while another device waits for retry. [Web Push protocol](https://www.rfc-editor.org/rfc/rfc8030.html)
+
+Each delivery resolves the current subscription and verifies its registration
+fingerprint, VAPID generation, account and session validity, original
+recipient's membership, blocking, mute state and notification preferences.
+Message visibility and preview content are read again for every attempt.
+The live signaling state is still process-local, so a call invite whose call
+ended or disappeared on restart is skipped. Use one native backend instance
+for call signaling and its push worker.
+
+Jobs retain only identifiers, a registration fingerprint, timestamps, cursor,
+attempt count and a bounded status/failure code. Endpoints, encryption
+credentials, tokens and private message content stay in their existing
+protected sources. Expired work and exhausted leases become terminal;
+periodic bounded cleanup deletes terminal rows after 24 hours. When VAPID is
+disabled, new jobs are omitted and existing jobs are skipped or expire.
+
+Relay submission is at-least-once within the retry and expiration limits.
+A crash after a relay accepts a notification but before the success update
+can cause another submission. The stable relay topic and existing device
+notification IDs help suppress duplicate presentation. Recipient changes can
+also race with an already submitted notification. The worker cannot guarantee
+delivery by the relay or OS, and the schedule transaction prevents duplicate
+message creation independently of notification retries.
+
+To verify the migration and worker on an isolated MySQL instance, apply the
+additive SQL to its disposable schema, generate Prisma and build the backend.
+With `CHATTY_TEST_DATABASE_URL` set to that disposable
+`chatty_attachment_test_*` schema, run `npm run test:push-recovery` and
+`npm run test:push` sequentially. These tests use synthetic accounts and
+mocked relay delivery.
 
 ### Browser and OS limitations
 

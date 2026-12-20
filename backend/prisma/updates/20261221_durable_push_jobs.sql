@@ -1,0 +1,30 @@
+-- CreateTable
+CREATE TABLE `PushJob` (
+    `id` CHAR(64) NOT NULL,
+    `kind` ENUM('MESSAGE', 'CALL') NOT NULL,
+    `state` ENUM('PENDING', 'RUNNING', 'SUCCEEDED', 'SKIPPED', 'FAILED') NOT NULL DEFAULT 'PENDING',
+    `chatId` INTEGER NOT NULL,
+    `actorId` INTEGER NOT NULL,
+    `messageId` INTEGER NULL,
+    `callId` CHAR(36) NULL,
+    `groupCall` BOOLEAN NOT NULL DEFAULT false,
+    `recipientId` INTEGER NULL,
+    `subscriptionId` CHAR(36) NULL,
+    `subscriptionUpdatedAt` DATETIME(3) NULL,
+    `subscriptionFingerprint` CHAR(64) NULL,
+    `cursor` CHAR(36) NULL,
+    `attempts` INTEGER NOT NULL DEFAULT 0,
+    `availableAt` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    `expiresAt` DATETIME(3) NOT NULL,
+    `leaseToken` CHAR(36) NULL,
+    `leaseUntil` DATETIME(3) NULL,
+    `finishedAt` DATETIME(3) NULL,
+    `failureCode` VARCHAR(32) NULL,
+    `createdAt` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+
+    INDEX `PushJob_state_availableAt_id_idx`(`state`, `availableAt`, `id`),
+    INDEX `PushJob_state_leaseUntil_id_idx`(`state`, `leaseUntil`, `id`),
+    INDEX `PushJob_state_expiresAt_id_idx`(`state`, `expiresAt`, `id`),
+    INDEX `PushJob_finishedAt_idx`(`finishedAt`),
+    PRIMARY KEY (`id`)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;

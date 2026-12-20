@@ -14,6 +14,7 @@
     "test:routing": "node --test test/production-routing.test.mjs",
     "test:admin": "node --test test/admin.test.mjs",
     "test:push": "node --test test/push.test.mjs",
+    "test:push-recovery": "node --test test/push-recovery.test.mjs",
     "test:messaging": "node --test test/messaging.test.mjs",
     "test:advanced": "node --test test/advanced-messaging.test.mjs",
     "test:calling": "node --test test/calling.test.mjs test/group-calling.test.mjs",

@@ -1,7 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import type { Server, Socket } from "socket.io";
 import { ensureChatMember, lockActiveUsers, withChatLock } from "../services/chat-access.js";
-import { queuePush } from "../services/web-push.js";
+import { enqueueCallPush, type CallInvite } from "../services/web-push.js";
 import { ApiError } from "../utils/api-error.js";
 import { requestBudget } from "../utils/rate-limit.js";
 import type { JwtPayload } from "../utils/jwt.js";
@@ -138,7 +138,7 @@ export function createGroupCalls(io: Server, directBusy: (id: number) => boolean
       return result;
     });
     const invite = push;
-    if (invite) queuePush((delivery) => delivery.call(input.chatId, actorId, invite.recipients, input.id, invite.expires, true));
+    if (invite) await enqueueCallPush(input.chatId, actorId, invite.recipients, input.id, invite.expires, true);
     return answer;
   }
 
@@ -241,6 +241,11 @@ export function createGroupCalls(io: Server, directBusy: (id: number) => boolean
 
   return {
     begin, lookup, join, resume, finish, signal, disconnected, busy: (id: number) => active.has(id),
+    hasInvite(invite: CallInvite) {
+      const room = rooms.get(invite.callId);
+      return !closing && !!room && room.chatId === invite.chatId && room.openedBy === invite.actorId &&
+        room.invited.has(invite.recipientId) && room.startedAt + 35_000 === invite.expiresAt.getTime();
+    },
     membershipLost(chatId: number, userId: number) {
       const room = roomByChat.get(chatId);
       if (room) remove(room, userId, "access");

@@ -18,6 +18,7 @@ import { bindRealtime, chatRoom, publishChat, publishMessage, publishPresence, p
 import { createCalling, type CallingTimeouts } from "./calling.js";
 import { callFinish, callIdentity, callResume, callSignal, callStart } from "./call-input.js";
 import { createGroupCalls } from "./group-calling.js";
+import type { CallInvite } from "../services/web-push.js";
 import { groupSignal } from "./group-call-input.js";
 
 const chatInput = z.object({ chatId: entityId });
@@ -191,6 +192,9 @@ export function initSocket(server: HttpServer, callingTimeouts?: CallingTimeouts
     }).catch(() => socket.disconnect(true));
   });
   return Object.assign(io, {
+    isPushInviteActive(invite: CallInvite) {
+      return invite.groupCall ? groupCalling.hasInvite(invite) : calling.hasInvite(invite);
+    },
     async drainCalls() {
       groupCalling.close();
       await calling.close();
