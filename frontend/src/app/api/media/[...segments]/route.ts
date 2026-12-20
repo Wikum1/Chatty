@@ -9,6 +9,9 @@ const responseHeaders = [
 ];
 
 async function proxyMedia(request: Request, { params }: MediaRoute) {
+  if (process.env.CHATTY_PROXY_MODE === "caddy") {
+    return new Response(null, { status: 404, headers: { "Cache-Control": "private, no-store" } });
+  }
   const { segments } = await params;
   const session = segments.length === 1 && segments[0] === "session";
   const media = segments.length === 2 && ["messages", "stories", "covers", "stickers"].includes(segments[0]) && /^\d+$/.test(segments[1]);

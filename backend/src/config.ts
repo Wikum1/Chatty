@@ -2,6 +2,7 @@
 import dotenv from "dotenv";
 import jwt from "jsonwebtoken";
 import type { SignOptions } from "jsonwebtoken";
+import { isIP } from "node:net";
 import {
   validateAccountMail, validateAi, validateIce, validateMfaKey,
   validateTrustedProxy, validateUploadDir, validateVapid,
@@ -26,6 +27,13 @@ if (!["development", "test", "production"].includes(nodeEnv)) {
 }
 
 const isProduction = nodeEnv === "production";
+const bindHost = process.env.CHATTY_BIND_HOST?.trim() || (isProduction ? "127.0.0.1" : undefined);
+if (bindHost && !isIP(bindHost)) {
+  throw new Error("CHATTY_BIND_HOST must be an IP address");
+}
+if (isProduction && bindHost !== "127.0.0.1" && bindHost !== "::1") {
+  throw new Error("CHATTY_BIND_HOST must be 127.0.0.1 or ::1 in production");
+}
 
 // Server port
 const rawPort = process.env.PORT || "5000";
@@ -146,6 +154,9 @@ if (isProduction && parsedClientUrl.protocol !== "https:") {
 const clientUrl = parsedClientUrl.origin;
 
 const trustedProxy = validateTrustedProxy(process.env.TRUSTED_PROXY);
+if (isProduction && (!trustedProxy || trustedProxy.length !== 1 || trustedProxy[0] !== bindHost)) {
+  throw new Error("TRUSTED_PROXY must explicitly name the same loopback IP as CHATTY_BIND_HOST in production");
+}
 const ice = validateIce(process.env);
 const uploadDir = validateUploadDir(process.env.CHATTY_UPLOAD_DIR);
 validateMfaKey(process.env.CHATTY_MFA_ENCRYPTION_KEY);
@@ -156,6 +167,7 @@ validateVapid(process.env);
 // Export application configuration
 export const config = {
   port,
+  bindHost,
   clientUrl,
   jwtSecret: secret,
   jwtExpiresIn,

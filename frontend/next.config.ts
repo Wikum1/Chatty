@@ -2,6 +2,9 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   async rewrites() {
+    const mode = process.env.CHATTY_PROXY_MODE || "next";
+    if (mode === "caddy") return { fallback: [] };
+    if (mode !== "next") throw new Error("CHATTY_PROXY_MODE must be next or caddy");
     const upstream = process.env.CHATTY_API_URL || process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000/api";
     const socketUpstream = new URL(process.env.NEXT_PUBLIC_SOCKET_URL || upstream);
     if (socketUpstream.protocol === "ws:") socketUpstream.protocol = "http:";

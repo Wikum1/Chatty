@@ -4,10 +4,14 @@ import { DELETE, GET } from "../src/app/api/media/[...segments]/route.ts";
 
 test("media proxy forwards session credentials, CSRF and clearing cookies", async (t) => {
   const original = process.env.CHATTY_API_URL;
+  const previousMode = process.env.CHATTY_PROXY_MODE;
+  process.env.CHATTY_PROXY_MODE = "next";
   process.env.CHATTY_API_URL = "http://127.0.0.1:5000/api";
   t.after(() => {
     if (original === undefined) delete process.env.CHATTY_API_URL;
     else process.env.CHATTY_API_URL = original;
+    if (previousMode === undefined) delete process.env.CHATTY_PROXY_MODE;
+    else process.env.CHATTY_PROXY_MODE = previousMode;
   });
   const cookie = "chatty_media=fixture; __Host-chatty_session=fixture-jwt";
   const clear = "__Host-chatty_session=; Path=/; HttpOnly; Secure; SameSite=Lax";
@@ -44,4 +48,20 @@ test("media proxy forwards session credentials, CSRF and clearing cookies", asyn
   assert.equal(requests[1].options.headers.get("cookie"), cookie);
   assert.equal(requests[1].options.headers.get("origin"), origin);
   assert.equal(requests[1].options.headers.get("range"), "bytes=0-6");
+});
+
+test("Caddy mode has no second media proxy in Next.js", async (t) => {
+  const previous = process.env.CHATTY_PROXY_MODE;
+  process.env.CHATTY_PROXY_MODE = "caddy";
+  t.after(() => {
+    if (previous === undefined) delete process.env.CHATTY_PROXY_MODE;
+    else process.env.CHATTY_PROXY_MODE = previous;
+  });
+  const fetch = t.mock.method(globalThis, "fetch", () => { throw new Error("Unexpected upstream request"); });
+  const reply = await GET(new Request("https://chatty.fixture.test/api/media/messages/1"), {
+    params: Promise.resolve({ segments: ["messages", "1"] })
+  });
+  assert.equal(reply.status, 404);
+  assert.equal(reply.headers.get("cache-control"), "private, no-store");
+  assert.equal(fetch.mock.callCount(), 0);
 });

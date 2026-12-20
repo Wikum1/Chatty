@@ -11,6 +11,7 @@
     "test:attachments": "node --test test/attachments.test.mjs",
     "test:security": "node --test test/security.test.mjs",
     "test:config": "node --test test/config.test.mjs",
+    "test:routing": "node --test test/production-routing.test.mjs",
     "test:admin": "node --test test/admin.test.mjs",
     "test:push": "node --test test/push.test.mjs",
     "test:messaging": "node --test test/messaging.test.mjs",

@@ -1,6 +1,7 @@
 import type { IncomingMessage, Server as HttpServer, ServerResponse } from "node:http";
 import { Server } from "socket.io";
 import { z } from "zod";
+import { config } from "../config.js";
 import { prisma } from "../prisma.js";
 import { ensureChatMember, ensurePublisher, withChatLock } from "../services/chat-access.js";
 import { createMessage, deleteMessageForEveryone, editMessage } from "../services/message.service.js";
@@ -11,6 +12,7 @@ import { clientOrigin, matchesCsrf, sessionCookie } from "../utils/http-session.
 import { assertSessionActive, verifyToken, type JwtPayload } from "../utils/jwt.js";
 import { editMessageInput, receiptInput, sendMessageInput } from "../utils/message-input.js";
 import { requestBudget } from "../utils/rate-limit.js";
+import { proxyClientAddress } from "../utils/production-proxy.js";
 import { entityId } from "../utils/request-input.js";
 import { bindRealtime, chatRoom, publishChat, publishMessage, publishPresence, publishReceipts, sessionRoom, userRoom } from "./realtime.js";
 import { createCalling, type CallingTimeouts } from "./calling.js";
@@ -30,11 +32,13 @@ export function initSocket(server: HttpServer, callingTimeouts?: CallingTimeouts
     cors: { origin: clientOrigin, credentials: true },
     maxHttpBufferSize: 128 * 1024,
     allowRequest(req, callback) {
-      const allowed = !handshakeBudget(req.socket.remoteAddress || "unknown").retryAfter;
+      const address = config.isProduction ? proxyClientAddress(req) : req.socket.remoteAddress || "unknown";
+      const allowed = !!address && !handshakeBudget(address).retryAfter;
       callback(allowed ? null : "Connection rejected", allowed);
     }
   });
   io.engine.use((req: IncomingMessage, _res: ServerResponse, next: (err?: Error) => void) => {
+    if (config.isProduction && !proxyClientAddress(req)) return next(new Error("Connection proxy rejected"));
     const origin = req.headers.origin;
     const fetchSite = req.headers["sec-fetch-site"];
     // Browsers can omit Origin on same-origin polling GETs. Upgrades carry Origin.

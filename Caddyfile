@@ -1,0 +1,28 @@
+# Set CHATTY_PUBLIC_HOST to the public DNS hostname (without scheme or port).
+# Caddy terminates TLS and redirects HTTP to HTTPS automatically.
+https://{$CHATTY_PUBLIC_HOST} {
+	header Strict-Transport-Security "max-age=31536000"
+
+	@internal path /health /health/* /ready /ready/* /uploads /uploads/*
+	handle @internal {
+		respond 404
+	}
+
+	@backend path /api /api/* /socket.io /socket.io/*
+	handle @backend {
+		# The browser uses /socket.io without a trailing slash. Engine.IO expects /socket.io/.
+		rewrite /socket.io /socket.io/
+		reverse_proxy 127.0.0.1:5000 {
+			# Caddy replaces incoming X-Forwarded-* values by default.
+			header_up -Forwarded
+			header_up -X-Real-IP
+		}
+	}
+
+	handle {
+		reverse_proxy 127.0.0.1:3000 {
+			header_up -Forwarded
+			header_up -X-Real-IP
+		}
+	}
+}

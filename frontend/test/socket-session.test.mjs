@@ -51,10 +51,14 @@ test("the same-origin Next.js rewrite proxies polling and WebSocket session head
   await once(upstream.listen(0, "127.0.0.1"), "listening");
   t.after(() => engine.close());
   const previous = process.env.NEXT_PUBLIC_SOCKET_URL;
+  const previousMode = process.env.CHATTY_PROXY_MODE;
+  process.env.CHATTY_PROXY_MODE = "next";
   process.env.NEXT_PUBLIC_SOCKET_URL = `http://127.0.0.1:${upstream.address().port}`;
   t.after(() => {
     if (previous === undefined) delete process.env.NEXT_PUBLIC_SOCKET_URL;
     else process.env.NEXT_PUBLIC_SOCKET_URL = previous;
+    if (previousMode === undefined) delete process.env.CHATTY_PROXY_MODE;
+    else process.env.CHATTY_PROXY_MODE = previousMode;
   });
   const { fallback } = await (configModule.default ?? configModule).rewrites();
   const route = fallback.find(({ source }) => source === "/socket.io");
@@ -92,4 +96,22 @@ test("the same-origin Next.js rewrite proxies polling and WebSocket session head
       await closed;
     }
   }
+});
+
+test("Caddy mode delegates API and Socket.IO routing while retaining PWA headers", async (t) => {
+  const previous = process.env.CHATTY_PROXY_MODE;
+  t.after(() => {
+    if (previous === undefined) delete process.env.CHATTY_PROXY_MODE;
+    else process.env.CHATTY_PROXY_MODE = previous;
+  });
+  process.env.CHATTY_PROXY_MODE = "caddy";
+  const config = configModule.default ?? configModule;
+  assert.deepEqual(await config.rewrites(), { fallback: [] });
+  const headers = await config.headers();
+  assert.ok(headers.find(({ source }) => source === "/sw.js").headers.some(({ key, value }) =>
+    key === "Service-Worker-Allowed" && value === "/"));
+  assert.ok(headers.find(({ source }) => source === "/chat").headers.some(({ key, value }) =>
+    key === "X-Chatty-Public-Shell" && value === "1"));
+  process.env.CHATTY_PROXY_MODE = "invalid";
+  await assert.rejects(config.rewrites(), /CHATTY_PROXY_MODE/);
 });

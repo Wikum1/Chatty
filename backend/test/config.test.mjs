@@ -42,7 +42,7 @@ function load(settings = {}) {
       const { pushConfiguration } = await import(services + "web-push.js");
       const { stun, turn, relayOnly } = config.ice;
       console.log(JSON.stringify({
-        nodeEnv: config.nodeEnv, port: config.port, clientUrl: config.clientUrl,
+        nodeEnv: config.nodeEnv, port: config.port, bindHost: config.bindHost ?? null, clientUrl: config.clientUrl,
         jwtExpiresIn: config.jwtExpiresIn, trustedProxy: config.trustedProxy, uploadDir: config.uploadDir,
         stun, turn, relayOnly, mfa: totpKeyReady(),
         ai: createAiProvider()?.name ?? null,
@@ -71,7 +71,7 @@ function accepted(settings) {
 test("defaults and blank optional services start without credentials", () => {
   const config = accepted();
   assert.deepEqual(config, {
-    nodeEnv: "development", port: 5000, clientUrl: "http://localhost:3000", jwtExpiresIn: "7d",
+    nodeEnv: "development", port: 5000, bindHost: null, clientUrl: "http://localhost:3000", jwtExpiresIn: "7d",
     trustedProxy: false, uploadDir: path.join(fixtureDir, "uploads"),
     stun: ["stun:stun.l.google.com:19302"], turn: [], relayOnly: false,
     mfa: false, ai: null, mail: false, push: false,
@@ -88,7 +88,7 @@ test("production accepts normalized HTTPS origin and complete optional settings"
   const config = accepted({
     NODE_ENV: "production", CLIENT_URL: "https://CHATTY.example:443/", PORT: "8443",
     JWT_EXPIRES_IN: "2h", DATABASE_URL: "mysql://fixture:p%40ss@[::1]:3306/chatty_db?connection_limit=5",
-    TRUSTED_PROXY: "loopback, 192.0.2.10, 2001:db8::/64", CHATTY_UPLOAD_DIR: fixtureDir,
+    TRUSTED_PROXY: "127.0.0.1", CHATTY_UPLOAD_DIR: fixtureDir,
     CHATTY_MFA_ENCRYPTION_KEY: randomBytes(32).toString("base64url"),
     CHATTY_STUN_URLS: "stun:stun.fixture.test:3478, stuns:[::1]:5349",
     ...turn, CHATTY_TURN_RELAY_ONLY: "true", ...gemini, GEMINI_IMAGE_MODEL: "fixture-image", ...mail, ...push,
@@ -97,7 +97,8 @@ test("production accepts normalized HTTPS origin and complete optional settings"
   assert.equal(config.clientUrl, "https://chatty.example");
   assert.equal(config.port, 8443);
   assert.equal(config.jwtExpiresIn, "2h");
-  assert.deepEqual(config.trustedProxy, ["loopback", "192.0.2.10", "2001:db8::/64"]);
+  assert.equal(config.bindHost, "127.0.0.1");
+  assert.deepEqual(config.trustedProxy, ["127.0.0.1"]);
   assert.equal(config.uploadDir, path.resolve(fixtureDir));
   assert.equal(config.turn.length, 2);
   assert.equal(config.stun.length, 2);
@@ -121,7 +122,13 @@ test("Groq, local account mail, explicit direct connections and lazy upload path
   assert.equal(config.mail, true);
 });
 
-const production = { NODE_ENV: "production", CLIENT_URL: "https://chatty.example" };
+const production = { NODE_ENV: "production", CLIENT_URL: "https://chatty.example", TRUSTED_PROXY: "127.0.0.1" };
+test("explicit development bind and production IPv6 loopback are supported", () => {
+  assert.equal(accepted({ CHATTY_BIND_HOST: "0.0.0.0" }).bindHost, "0.0.0.0");
+  const ipv6 = accepted({ ...production, CHATTY_BIND_HOST: "::1", TRUSTED_PROXY: "::1" });
+  assert.equal(ipv6.bindHost, "::1");
+  assert.deepEqual(ipv6.trustedProxy, ["::1"]);
+});
 const invalid = [
   ["DATABASE_URL", { DATABASE_URL: "" }],
   ["JWT_SECRET", { JWT_SECRET: "" }],
@@ -149,6 +156,15 @@ const invalid = [
   ["TRUSTED_PROXY", { TRUSTED_PROXY: "1" }],
   ["TRUSTED_PROXY", { TRUSTED_PROXY: "127.0.0.1, invalid.example" }],
   ["TRUSTED_PROXY", { TRUSTED_PROXY: "0.0.0.0/0" }],
+  ["CHATTY_BIND_HOST", { CHATTY_BIND_HOST: "invalid.example" }],
+  ["CHATTY_BIND_HOST", { ...production, CHATTY_BIND_HOST: "0.0.0.0" }],
+  ["CHATTY_BIND_HOST", { ...production, CHATTY_BIND_HOST: "::" }],
+  ["TRUSTED_PROXY", { ...production, TRUSTED_PROXY: "" }],
+  ["TRUSTED_PROXY", { ...production, TRUSTED_PROXY: "false" }],
+  ["TRUSTED_PROXY", { ...production, TRUSTED_PROXY: "loopback" }],
+  ["TRUSTED_PROXY", { ...production, TRUSTED_PROXY: "127.0.0.0/8" }],
+  ["TRUSTED_PROXY", { ...production, TRUSTED_PROXY: "127.0.0.1,192.0.2.10" }],
+  ["TRUSTED_PROXY", { ...production, TRUSTED_PROXY: "::1" }],
   ["CHATTY_MFA_ENCRYPTION_KEY", { CHATTY_MFA_ENCRYPTION_KEY: "invalid" }],
   ["CHATTY_MFA_ENCRYPTION_KEY", { CHATTY_MFA_ENCRYPTION_KEY: Buffer.alloc(31).toString("base64url") }],
   ["CHATTY_STUN_URLS", { CHATTY_STUN_URLS: "stun:stun.fixture.test:3478, https://invalid.example" }],

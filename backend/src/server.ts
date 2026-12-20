@@ -70,7 +70,7 @@ async function bootstrap() {
 
     if (isShuttingDown) return;
 
-    server.listen(config.port, () => {
+    server.listen(config.port, config.bindHost, () => {
       stopMaintenance = startMessageMaintenance();
 
       console.log(`[Chatty] API running on port ${config.port}`);

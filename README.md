@@ -218,21 +218,22 @@ http://localhost:3000
 ## Private chat attachments
 
 Uploads return an attachment ID. The message send operation links the ID to a
-single message. The browser requests files from the frontend's
+single message. The browser requests files from the same-origin
 `/api/media/messages/:messageId` route, which streams bytes from Express after
 it checks the viewer's current membership. Document responses download as files,
 and audio and video support byte-range requests.
 
 Set the backend's `CLIENT_URL` to the frontend origin. Use an HTTPS origin in
-deployed environments. Loopback HTTP is supported for local development. Set
+deployed environments. Loopback HTTP is supported for local development. With
+the local Next.js proxy, set
 `CHATTY_API_URL` on the Next.js server if it uses a different upstream from
 `NEXT_PUBLIC_API_URL`. Both API base URLs include `/api`. Set the REST proxy
 upstream when building Next.js. Browser HTTP requests use the frontend's
 same-origin `/api`, an HttpOnly session cookie, and a session-bound CSRF header
 for authenticated writes. Sign in again to obtain the cookie if your session
-predates this change. Socket.IO connects through the frontend's same-origin
+predates this change. Socket.IO connects through the same-origin
 `/socket.io` proxy and verifies the session cookie and CSRF token on each
-connection. Set `NEXT_PUBLIC_SOCKET_URL` at build time if Socket.IO uses a
+connection. For the Next.js development proxy, set `NEXT_PUBLIC_SOCKET_URL` at build time if Socket.IO uses a
 different upstream from the API. HTTP and Socket.IO require the browser session
 cookie. Older sign-ins require reauthentication. The media session
 lasts at most five minutes, renews while the user is signed in, and is revoked
@@ -279,15 +280,86 @@ schema. Revocation covers REST, WebSocket and attachment access. Signing out
 revokes the current login while other logins remain active.
 
 Use HTTPS and a separate, randomly generated JWT signing key of at least
-32 bytes in production. The browser uses the existing bearer-token flow.
-HTTP and socket rate limits are kept per backend instance. If Express is
-behind a reverse proxy, configure `TRUSTED_PROXY` with the actual proxy
-addresses or subnets before relying on forwarded client addresses.
+32 bytes in production. The browser authenticates using the HttpOnly session cookie.
+HTTP and socket rate limits are kept per backend instance. The native production
+configuration uses one explicit loopback reverse-proxy hop.
 Multiple backend instances also need a shared Socket.IO adapter to propagate
 room evictions and logout disconnects across instances.
 
 Run `npm run test:security` from `backend` after compiling. It uses the same
 dedicated MySQL test schema and frontend dependencies as the attachment suite.
+
+## Native HTTPS production routing
+
+The root `Caddyfile` configures a single public HTTPS origin. Caddy forwards
+`/api` and `/api/*` directly to Express, including uploads, authenticated media
+downloads and push endpoints. It forwards `/socket.io` and `/socket.io/*`
+to the same backend for polling and WebSocket upgrades, preserving the query
+string when adding the Engine.IO trailing slash. Other requests, including the
+PWA worker, manifest and Next.js assets, reach Next.js. The proxy responds with
+404 for legacy raw upload paths and internal health/readiness endpoints.
+[Caddy reverse proxy](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy)
+
+### Backend configuration
+
+Set the following values in the private backend environment for this topology.
+Keep the database URL, random JWT signing secret and any enabled service
+credentials in that environment. Keep `CHATTY_UPLOAD_DIR` in private storage.
+The example hostname must be replaced with the actual public DNS hostname.
+
+```env
+NODE_ENV=production
+PORT=5000
+CHATTY_BIND_HOST=127.0.0.1
+TRUSTED_PROXY=127.0.0.1
+CLIENT_URL=https://chatty.example.com
+```
+
+The backend requires a loopback listener and an explicit matching trusted IP in
+production. Caddy is the public-facing proxy on the same host. It overwrites
+incoming forwarded headers, and the backend checks the connecting proxy IP, a
+single client IP, HTTPS scheme, and the public host on API and Engine.IO
+requests. Browser Origin, session and CSRF checks still apply. Local health
+checks remain at `http://127.0.0.1:5000/health` and
+`http://127.0.0.1:5000/ready`.
+The supplied Caddyfile uses IPv4 loopback. For an IPv6-only local backend,
+set both backend IP settings to `::1` and change its Caddy upstream to
+`[::1]:5000`.
+
+### Frontend configuration
+
+Set `CHATTY_PROXY_MODE=caddy` in the private frontend environment at build time
+and runtime, for example in `frontend/.env.production.local`. With this setting,
+Next.js delegates public API, media and Socket.IO routing to Caddy, and the
+browser continues to use relative same-origin URLs. Leave the mode unset or
+set it to `next` for local development with the existing Next.js proxy.
+In separate native Node.js services, build the backend and frontend using
+their existing `npm run build` commands and start each with `npm start`.
+The frontend start command binds to `127.0.0.1` and uses port 3000 by default.
+[Next.js CLI](https://nextjs.org/docs/app/api-reference/cli/next)
+
+### Public edge configuration and acceptance
+
+When Caddy is available on the deployment host, set its process environment
+variable `CHATTY_PUBLIC_HOST` to the same hostname used in `CLIENT_URL`
+(without the scheme or port). Configure DNS and a persistent writable Caddy
+data directory, and permit public ports 80 and 443 for HTTPS and certificate
+renewal. Keep the Node.js ports 3000 and 5000 and MySQL private using host
+firewall rules. Use Caddy directly as the public edge for this configuration.
+Any future additional CDN or proxy needs its own trusted-hop design.
+[Caddy automatic HTTPS](https://caddyserver.com/docs/automatic-https)
+
+Validate the configuration on the target host using
+`caddy validate --config Caddyfile --adapter caddyfile` before starting Caddy
+there. Confirm that HTTP redirects to HTTPS with a trusted certificate,
+unauthenticated API and private media requests are rejected, sign-in uses
+Secure/HttpOnly cookies, and Socket.IO polling upgrades to WSS. Check an
+authenticated upload and range download, PWA installation/offline behavior,
+push delivery, and calling across actual networks. STUN/TURN connectivity
+depends on the configured ICE servers. Verify the Node.js ports and raw
+storage paths are inaccessible externally. These deployment checks require
+the real host, domain and certificate; local routing tests use synthetic
+upstreams and proxy metadata.
 
 ## Messaging reliability
 

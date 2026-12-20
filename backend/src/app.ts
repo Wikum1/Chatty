@@ -24,6 +24,7 @@ import {
 } from "./services/service-status.js";
 import { ApiError } from "./utils/api-error.js";
 import { rateLimit } from "./utils/rate-limit.js";
+import { proxyClientAddress } from "./utils/production-proxy.js";
 import {
   checkOrigin,
   clientOrigin,
@@ -43,8 +44,13 @@ const maintenanceExceptions = new Set([
   "/auth/email/verify",
 ]);
 
-app.set("trust proxy", config.trustedProxy);
+app.set("trust proxy", config.isProduction
+  ? (address: string, hop: number) => hop === 0 && address === config.bindHost
+  : config.trustedProxy);
 app.use("/api", (req, _res, next) => {
+  if (config.isProduction && !proxyClientAddress(req)) {
+    throw new ApiError(403, "INVALID_PROXY", "Production requests require the HTTPS reverse proxy");
+  }
   checkOrigin(req, isMutation(req.method) && sessionCookie(req) !== undefined);
   next();
 });
