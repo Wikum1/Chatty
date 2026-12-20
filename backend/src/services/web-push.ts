@@ -1,11 +1,11 @@
-import { createECDH, createHash, ECDH } from "node:crypto";
+import { ECDH } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { PushSubscription } from "@prisma/client";
 import webPush from "web-push";
 import { prisma } from "../prisma.js";
+import { canonicalKey, hashPushValue, validateVapid, type PushConfiguration } from "../config-validation.js";
 
-export const hashPushValue = (value: string) => createHash("sha256").update(value).digest("hex");
-type PushConfiguration = { subject: string; publicKey: string; privateKey: string; keyHash: string };
+export { hashPushValue, validateVapid };
 type PushTarget = { endpoint: string; keys: { p256dh: string; auth: string } };
 type PushTransport = (target: PushTarget, payload: string, options: webPush.RequestOptions) => Promise<unknown>;
 type Notification = { chatId: number; actorId: number; title: string; expires: number } & (
@@ -15,11 +15,6 @@ type PushAttempt = { target: PushSubscription; retries: number; at: number };
 const transportErrors = new Set(["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "EAI_AGAIN", "EPIPE", "ENETUNREACH", "EHOSTUNREACH"]);
 const pageSize = 120;
 const concurrency = 6;
-
-function canonicalKey(value: string, length: number) {
-  const bytes = Buffer.from(value, "base64url");
-  return bytes.length === length && bytes.toString("base64url") === value ? bytes : undefined;
-}
 
 export function browserPushKeys(p256dh: string, auth: string) {
   const point = canonicalKey(p256dh, 65);
@@ -39,27 +34,6 @@ export function browserPushEndpoint(value: string) {
     const windows = /^[a-z0-9-]+\.notify\.windows\.com$/.test(host) && url.pathname.startsWith("/w/");
     return chromium || firefox || apple || windows ? url.href : undefined;
   } catch { return undefined; }
-}
-
-export function validateVapid(env: NodeJS.ProcessEnv) {
-  const subject = env.CHATTY_VAPID_SUBJECT?.trim() ?? "";
-  const publicKey = env.CHATTY_VAPID_PUBLIC_KEY?.trim() ?? "";
-  const privateKey = env.CHATTY_VAPID_PRIVATE_KEY?.trim() ?? "";
-  if (!subject && !publicKey && !privateKey) return null;
-  try {
-    const contact = new URL(subject);
-    if (!["mailto:", "https:"].includes(contact.protocol) || contact.username || contact.password ||
-      (contact.protocol === "mailto:" && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(contact.pathname))) throw Error();
-    const privateBytes = canonicalKey(privateKey, 32);
-    const publicBytes = canonicalKey(publicKey, 65);
-    if (!privateBytes || !publicBytes) throw Error();
-    const curve = createECDH("prime256v1");
-    curve.setPrivateKey(privateBytes);
-    if (!curve.getPublicKey().equals(publicBytes)) throw Error();
-    return { subject, publicKey, privateKey, keyHash: hashPushValue(publicKey) };
-  } catch {
-    throw new Error("Web Push requires a valid contact subject and matching P-256 VAPID keys.");
-  }
 }
 
 let configuration: PushConfiguration | null | undefined;

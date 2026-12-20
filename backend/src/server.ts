@@ -1,6 +1,6 @@
+import { config } from "./config.js";
 import http from "http";
 import { app } from "./app.js";
-import { config } from "./config.js";
 import { prisma } from "./prisma.js";
 import { initSocket } from "./socket/index.js";
 import { startMessageMaintenance } from "./services/scheduled-messages.service.js";

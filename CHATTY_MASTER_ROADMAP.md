@@ -33,7 +33,7 @@ The December 7 baseline rerun passed all 45 backend tests, both production build
 | M16 PWA | Browser integration verified | Move to M17. Actual OS installations on physical devices remain in the M20 checklist. |
 | M17 Offline synchronization | Verified in production Edge build | Move to M18. Test eviction and longer offline sessions on physical devices during M20. |
 | M18 Push | Implemented and verified with disposable MySQL and mocks. Live acceptance pending. | Verify the live schema and migration, real VAPID delivery, and notification behavior on physical devices. |
-| M19 Infrastructure | Pending | Local Docker/Compose, reverse proxy and HTTPS configuration, shared state where needed, secure object storage, backup recovery, health and telemetry, CI, and validation of secrets and environment. Exercise recovery locally before deployment. |
+| M19 Infrastructure | M19.1 and M19.2 complete | Native Node.js deployment, reverse proxy and HTTPS configuration, shared state where needed, secure object storage, backup recovery, health and telemetry, and CI. Environment and secrets validation is verified. Docker/Compose is deferred. Exercise recovery locally before deployment. |
 | M20 Security and performance | Partial foundation | Run maintained unit, integration and end-to-end suites, dependency audit, privacy and accessibility checks, installation and offline tests, responsive/device checks, baseline performance, schema integrity and production builds. Record environment and evidence for each claimed result. |
 | M21 Deployment readiness | Pending | Prepare hosting and domain configuration, database upgrade and rollback instructions, runbooks, real-device and cross-network test procedures, and a release report. Actual deployment requires explicit approval. |
 
@@ -140,3 +140,10 @@ Changes to an existing deployment need a reviewed additive SQL migration, a veri
 - The push API and Socket.IO integration test passed on disposable migrated MySQL with a mocked relay transport.
 - Live acceptance remains pending. Verify the target schema and backup before applying the additive migration, then confirm zero schema drift before enabling push. Validate real VAPID delivery for messages and calls on supported physical Android, installed iOS or iPadOS, and desktop devices. Include background and closed-app delivery, permissions, privacy defaults, reconnect and rotation, and notification deep links. See the [upgrade and rollback instructions](README.md#schema-upgrade-and-rollback).
 - Pending jobs and retries live in the backend process and are lost on restart. Durable storage and replay are M19 requirements.
+
+### M19.2 Environment and Secrets Validation
+
+- Completed startup validation for MySQL connection URLs, environment mode, port, JWT signing secrets and expiration, and normalized application origins. Production requires HTTPS and a strong signing key.
+- Validated explicit trusted proxy addresses and subnets, MFA encryption keys, STUN/TURN settings and relay-only mode, writable upload paths, selected Gemini/Groq models and credentials, account email settings, and matching VAPID P-256 keys. Optional services can remain disabled with empty settings. Invalid configured settings fail startup with messages that omit credential values.
+- Updated the backend environment example and shared validation with the existing service consumers. No database migration or new dependency was needed.
+- Backend TypeScript check and production build passed. `npm run test:config` passed all 58 runtime configuration tests using synthetic settings. All six mocked push recovery tests passed. Live provider credentials, external TURN, proxy topology, and deployment filesystem permissions require verification in the target environment.

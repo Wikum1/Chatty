@@ -1,4 +1,5 @@
 import { ApiError } from "../utils/api-error.js";
+import { validateAi } from "../config-validation.js";
 
 export type AiProviderName = "gemini" | "groq";
 export const aiLanguages = { en: "English", si: "Sinhala", ta: "Tamil" } as const;
@@ -114,15 +115,11 @@ function readPayload(provider: AiProviderName, payload: ProviderPayload, streami
 }
 
 export function createAiProvider(env: NodeJS.ProcessEnv = process.env, requestFetch: typeof fetch = fetch): AiProvider | null {
-  const name = env.CHATTY_AI_PROVIDER?.trim().toLowerCase();
-  if (name !== "gemini" && name !== "groq") return null;
-  const key = (name === "gemini" ? env.GEMINI_API_KEY : env.GROQ_API_KEY)?.trim();
-  const model = (name === "gemini" ? env.GEMINI_MODEL : env.GROQ_MODEL)?.trim();
-  if (!key || !model || !/^[a-z0-9_.-]+(?:\/[a-z0-9_.-]+)?$/i.test(model)) return null;
-  const provider = name;
-  const speechModel = env.GROQ_TRANSCRIPTION_MODEL?.trim() || "whisper-large-v3";
-  const imageModel = env.GEMINI_IMAGE_MODEL?.trim();
-  const imageGeneration = provider === "gemini" && imageModel && /^[a-z0-9_.-]+$/i.test(imageModel);
+  let ai;
+  try { ai = validateAi(env); }
+  catch { return null; }
+  if (!ai) return null;
+  const { provider, key, model, speechModel, imageModel, imageGeneration } = ai;
 
   async function geminiRequest(modelId: string, body: object, signal: AbortSignal) {
     const response = await requestFetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent`, {

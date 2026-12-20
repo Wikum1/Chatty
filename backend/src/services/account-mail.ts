@@ -1,14 +1,15 @@
 import { config } from "../config.js";
 import { ApiError } from "../utils/api-error.js";
+import { validateAccountMail } from "../config-validation.js";
 
 type AccountMail = { to: string; subject: string; text: string };
 
 export function createAccountMailer(env: NodeJS.ProcessEnv = process.env, send: typeof fetch = fetch) {
-  const key = env.CHATTY_MAIL_API_KEY?.trim();
-  const from = env.CHATTY_MAIL_FROM?.trim();
-  if (!key || !from || /[\r\n]/.test(from)) return null;
-  const base = new URL(config.clientUrl);
-  if (base.protocol !== "https:" && !(base.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(base.hostname))) return null;
+  let mail;
+  try { mail = validateAccountMail(env, config.clientUrl); }
+  catch { return null; }
+  if (!mail) return null;
+  const { key, from, base } = mail;
   return {
     url(path: "/verify-email" | "/reset-password", token: string) {
       const url = new URL(path, base.origin);

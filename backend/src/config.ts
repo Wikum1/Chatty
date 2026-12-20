@@ -1,8 +1,15 @@
 
 import dotenv from "dotenv";
+import jwt from "jsonwebtoken";
+import type { SignOptions } from "jsonwebtoken";
+import {
+  validateAccountMail, validateAi, validateIce, validateMfaKey,
+  validateTrustedProxy, validateUploadDir, validateVapid,
+} from "./config-validation.js";
 
 dotenv.config({ quiet: true });
 
+// Required environment variables
 const required = ["DATABASE_URL", "JWT_SECRET"] as const;
 
 for (const key of required) {
@@ -11,15 +18,60 @@ for (const key of required) {
   }
 }
 
-const isProduction = process.env.NODE_ENV === "production";
+// Environment mode
+const nodeEnv = process.env.NODE_ENV || "development";
 
-const secret = process.env.JWT_SECRET!;
-const port = Number(process.env.PORT || 5000);
-const clientUrl = process.env.CLIENT_URL || "http://localhost:3000";
+if (!["development", "test", "production"].includes(nodeEnv)) {
+  throw new Error("NODE_ENV must be development, test or production");
+}
 
-if (!Number.isInteger(port) || port < 1 || port > 65535) {
+const isProduction = nodeEnv === "production";
+
+// Server port
+const rawPort = process.env.PORT || "5000";
+const port = Number(rawPort);
+
+if (!/^\d+$/.test(rawPort) || !Number.isInteger(port) || port < 1 || port > 65535) {
   throw new Error("PORT must be a valid integer between 1 and 65535");
 }
+
+// Database configuration
+let databaseUrl: URL;
+
+try {
+  databaseUrl = new URL(process.env.DATABASE_URL!);
+  decodeURIComponent(databaseUrl.username);
+  decodeURIComponent(databaseUrl.password);
+  decodeURIComponent(databaseUrl.pathname);
+  // MySQL is a non-special scheme for URL parsing, so check the host separately.
+  new URL(`http://${databaseUrl.host}`);
+} catch {
+  throw new Error("DATABASE_URL must be a valid MySQL connection URL");
+}
+
+if (
+  databaseUrl.protocol !== "mysql:" ||
+  !/^mysql:\/\/[^/\s#?\\]+\/[^/\s#?\\]+(?:\?[^\s#\\]*)?$/i.test(process.env.DATABASE_URL!) ||
+  !databaseUrl.hostname ||
+  !databaseUrl.username ||
+  !/^\/[^/]+$/.test(databaseUrl.pathname)
+) {
+  throw new Error("DATABASE_URL must contain valid MySQL connection details");
+}
+
+if (
+  databaseUrl.port &&
+  (
+    !Number.isInteger(Number(databaseUrl.port)) ||
+    Number(databaseUrl.port) < 1 ||
+    Number(databaseUrl.port) > 65535
+  )
+) {
+  throw new Error("DATABASE_URL contains an invalid port");
+}
+
+// JWT signing secret
+const secret = process.env.JWT_SECRET!;
 
 if (
   isProduction &&
@@ -31,14 +83,42 @@ if (
   throw new Error("JWT_SECRET must be a strong production signing key");
 }
 
+// JWT expiration
+const jwtExpiresIn = process.env.JWT_EXPIRES_IN || "7d";
+
+try {
+  const token = jwt.sign({}, "configuration-validation-only", {
+    expiresIn: jwtExpiresIn as SignOptions["expiresIn"],
+  });
+
+  const claims = jwt.decode(token);
+
+  if (
+    !claims ||
+    typeof claims === "string" ||
+    !Number.isSafeInteger(claims.exp) ||
+    !Number.isSafeInteger(claims.iat) ||
+    !Number.isFinite(new Date(claims.exp! * 1000).getTime()) ||
+    claims.exp! <= claims.iat!
+  ) {
+    throw new Error("Invalid expiration");
+  }
+} catch {
+  throw new Error("JWT_EXPIRES_IN must be a valid positive duration");
+}
+
+// Client origin
 if (isProduction && !process.env.CLIENT_URL?.trim()) {
   throw new Error("CLIENT_URL is required in production");
 }
 
+const rawClientUrl =
+  process.env.CLIENT_URL || "http://localhost:3000";
+
 let parsedClientUrl: URL;
 
 try {
-  parsedClientUrl = new URL(clientUrl);
+  parsedClientUrl = new URL(rawClientUrl);
 } catch {
   throw new Error("CLIENT_URL must be a valid URL");
 }
@@ -47,14 +127,41 @@ if (!["http:", "https:"].includes(parsedClientUrl.protocol)) {
   throw new Error("CLIENT_URL must use HTTP or HTTPS");
 }
 
+if (
+  !/^https?:\/\/[^/?#\\\s@]+\/?$/i.test(rawClientUrl) ||
+  parsedClientUrl.port === "0" ||
+  parsedClientUrl.username ||
+  parsedClientUrl.password ||
+  parsedClientUrl.pathname !== "/" ||
+  parsedClientUrl.search ||
+  parsedClientUrl.hash
+) {
+  throw new Error("CLIENT_URL must contain only the application origin");
+}
+
 if (isProduction && parsedClientUrl.protocol !== "https:") {
   throw new Error("CLIENT_URL must use HTTPS in production");
 }
 
+const clientUrl = parsedClientUrl.origin;
+
+const trustedProxy = validateTrustedProxy(process.env.TRUSTED_PROXY);
+const ice = validateIce(process.env);
+const uploadDir = validateUploadDir(process.env.CHATTY_UPLOAD_DIR);
+validateMfaKey(process.env.CHATTY_MFA_ENCRYPTION_KEY);
+validateAi(process.env);
+validateAccountMail(process.env, clientUrl);
+validateVapid(process.env);
+
+// Export application configuration
 export const config = {
   port,
   clientUrl,
   jwtSecret: secret,
-  jwtExpiresIn: process.env.JWT_EXPIRES_IN || "7d",
-  isProduction
+  jwtExpiresIn,
+  isProduction,
+  nodeEnv,
+  trustedProxy,
+  ice,
+  uploadDir,
 };

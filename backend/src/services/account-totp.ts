@@ -1,5 +1,6 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { ApiError } from "../utils/api-error.js";
+import { validateMfaKey } from "../config-validation.js";
 
 const base32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 const period = 30_000;
@@ -17,11 +18,11 @@ function encodeBase32(bytes: Buffer) {
 }
 
 function key() {
-  const value = process.env.CHATTY_MFA_ENCRYPTION_KEY?.trim();
-  if (!value || !/^[A-Za-z0-9_-]{43}$/.test(value)) {
-    throw new ApiError(503, "MFA_UNAVAILABLE", "Authenticator setup is unavailable. Contact your Chatty administrator.");
-  }
-  return Buffer.from(value, "base64url");
+  try {
+    const key = validateMfaKey(process.env.CHATTY_MFA_ENCRYPTION_KEY);
+    if (key) return key;
+  } catch {}
+  throw new ApiError(503, "MFA_UNAVAILABLE", "Authenticator setup is unavailable. Contact your Chatty administrator.");
 }
 
 export function totpKeyReady() {

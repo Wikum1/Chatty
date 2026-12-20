@@ -2,13 +2,14 @@ import { randomUUID } from "node:crypto";
 import { mkdir, realpath, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Prisma } from "@prisma/client";
+import { config } from "../config.js";
 
 const storedName = "\\d{13}-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\\.[a-z0-9]{1,12}";
 const dateFolder = "\\d{4}-\\d{2}-\\d{2}";
 const storedPathPattern = new RegExp(`^(?:validated/)?${dateFolder}/${storedName}$`);
 const legacyUrlPattern = new RegExp(`^/uploads/(${dateFolder}/${storedName})$`);
 
-const uploadRoot = path.resolve(process.env.CHATTY_UPLOAD_DIR || "uploads");
+const uploadRoot = config.uploadDir;
 
 export const maxAttachmentBytes = 50 * 1024 * 1024;
 export const storedAttachmentFields = { id: true, storedPath: true, fileName: true, mimeType: true, size: true } as const;

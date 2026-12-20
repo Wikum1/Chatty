@@ -1,3 +1,4 @@
+import { config } from "./config.js";
 import cors from "cors";
 import express from "express";
 import { prisma } from "./prisma.js";
@@ -42,8 +43,7 @@ const maintenanceExceptions = new Set([
   "/auth/email/verify",
 ]);
 
-if (process.env.TRUSTED_PROXY)
-  app.set("trust proxy", process.env.TRUSTED_PROXY);
+app.set("trust proxy", config.trustedProxy);
 app.use("/api", (req, _res, next) => {
   checkOrigin(req, isMutation(req.method) && sessionCookie(req) !== undefined);
   next();

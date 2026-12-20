@@ -2,20 +2,13 @@ import { createHmac } from "node:crypto";
 import { Router } from "express";
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
+import { config } from "../config.js";
 import { prisma } from "../prisma.js";
 import { requireAuth } from "../middleware/auth.js";
 import { rateLimit } from "../utils/rate-limit.js";
 import { emitToUser } from "../socket/realtime.js";
 
-const urls = (value: string | undefined, allowed: RegExp) =>
-  (value ?? "").split(",").map((url) => url.trim()).filter((url) => allowed.test(url));
-
-const stun = urls(process.env.CHATTY_STUN_URLS ?? "stun:stun.l.google.com:19302",
-  /^stuns?:[a-z0-9.:\[\]-]+$/i);
-const turn = urls(process.env.CHATTY_TURN_URLS, /^turns?:[a-z0-9.:\[\]-]+(?:\?transport=(?:udp|tcp))?$/i);
-const turnSecret = process.env.CHATTY_TURN_SECRET;
-const relayOnly = process.env.CHATTY_TURN_RELAY_ONLY === "true";
-if (relayOnly && (!turn.length || !turnSecret)) throw Error("Relay-only calling requires TURN URLs and a TURN REST secret");
+const { stun, turn, turnSecret, relayOnly } = config.ice;
 
 const historyView = {
   id: true, chatId: true, callerId: true, calleeId: true, mode: true, outcome: true,
