@@ -19,7 +19,7 @@ jobs:
       CHATTY_TEST_RESTORE_URL: mysql://chatty_ci:chatty-ci-fixture-only@127.0.0.1:3307/chatty_restore_test_ci
       JWT_SECRET: ci-only-test-signing-key-do-not-use-outside-tests-00000000000000000000000000000000000000000000000000000000
       CLIENT_URL: http://localhost:3000
-      CHATTY_UPLOAD_DIR: ${{ runner.temp }}/chatty-ci-media
+
       CHATTY_PROXY_MODE: next
       CHATTY_API_URL: http://127.0.0.1:5000/api
 
@@ -66,7 +66,9 @@ jobs:
           umask 077
           printf '[client]\nuser=chatty_ci\npassword=chatty-ci-fixture-only\n' > "$RUNNER_TEMP/chatty-mysql.cnf"
           chmod 600 "$RUNNER_TEMP/chatty-mysql.cnf"
+          CHATTY_UPLOAD_DIR="$RUNNER_TEMP/chatty-ci-media"
           mkdir -p "$CHATTY_UPLOAD_DIR"
+          echo "CHATTY_UPLOAD_DIR=$CHATTY_UPLOAD_DIR" >> "$GITHUB_ENV"
 
       - name: Install locked backend dependencies
         working-directory: backend
