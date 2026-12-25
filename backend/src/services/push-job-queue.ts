@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { Prisma, PushJob } from "@prisma/client";
 import { prisma } from "../prisma.js";
+import { noteWorker } from "./operations-metrics.js";
+import { logEvent } from "../utils/logger.js";
 
 export const maxPushAttempts = 3;
 export const pushLeaseMs = 30_000;
@@ -147,13 +149,14 @@ export function startPushJobWorker(process: PushJobProcessor, { concurrency = 6,
       const jobs = await claimPushJobs(concurrency - active.size);
       for (const job of jobs) {
         const work = runPushJob(job, process).catch(() => {
-          console.warn("Chatty push job settlement will recover after its lease.");
+          logEvent("warn", "push_settlement_retry");
         }).finally(() => active.delete(work));
         active.add(work);
       }
-    })().then(() => { unavailable = false; }).catch(() => {
+    })().then(() => { unavailable = false; noteWorker("push", true); }).catch(() => {
       nextPoll = Date.now() + 3000;
-      if (!unavailable) console.warn("Chatty push worker will retry database operations.");
+      noteWorker("push", false);
+      if (!unavailable) logEvent("warn", "push_worker_retry");
       unavailable = true;
     })
       .finally(() => { polling = undefined; });

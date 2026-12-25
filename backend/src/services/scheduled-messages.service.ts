@@ -8,6 +8,8 @@ import { attachmentTypeFilter, removeMessage, revisionCutoff, writeMessage } fro
 import { validateStructuredMessage } from "../utils/message-input.js";
 import { availableUpload } from "./attachment-storage.js";
 import { readServiceStatus } from "./service-status.js";
+import { noteWorker } from "./operations-metrics.js";
+import { logEvent } from "../utils/logger.js";
 
 type ScheduleInput = { content: string; sendAt: Date; type?: Exclude<MessageType, "SYSTEM">; attachmentId?: string | null };
 const scheduleMedia = { attachment: { select: { fileName: true, mimeType: true, size: true } } } as const;
@@ -145,7 +147,7 @@ export async function maintainMessages(now = new Date()) {
   });
   for (const { id, chatId } of schedules) {
     try { await processSchedule(chatId, id, now); }
-    catch (error) { console.error("Scheduled delivery will retry", error instanceof Error ? error.name : typeof error); }
+    catch { logEvent("error", "scheduled_delivery_retry"); }
   }
 
   const expired = await prisma.message.findMany({
@@ -162,8 +164,8 @@ export async function maintainMessages(now = new Date()) {
         await publishMessage(message, "message_deleted");
         await publishChat(chatId, [{ event: "chat_updated", payload: { chatId } }]);
       }
-    } catch (error) {
-      console.error("Message expiration will retry", error instanceof Error ? error.name : typeof error);
+    } catch {
+      logEvent("error", "message_expiration_retry");
     }
   }
   await prisma.story.deleteMany({ where: { expiresAt: { lte: now } } });
@@ -174,8 +176,9 @@ export function startMessageMaintenance() {
   let running: Promise<void> | undefined;
   function tick() {
     if (running) return;
-    running = maintainMessages().catch((error: unknown) => {
-      console.error("Message maintenance will retry", error instanceof Error ? error.name : typeof error);
+    running = maintainMessages().then(() => noteWorker("maintenance", true)).catch(() => {
+      noteWorker("maintenance", false);
+      logEvent("error", "message_maintenance_retry");
     }).finally(() => { running = undefined; });
   }
   const timer = setInterval(tick, 3000);

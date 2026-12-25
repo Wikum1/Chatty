@@ -3,6 +3,7 @@ import type { Prisma } from "@prisma/client";
 import { authorizeChatAction, withChatLock } from "../services/chat-access.js";
 import { messageInclude, presentMessage } from "../services/message.service.js";
 import { prisma } from "../prisma.js";
+import { logEvent } from "../utils/logger.js";
 
 let io: Server | undefined;
 let terminateBlockedCall: ((chatId: number, actorId: number) => void) | undefined;
@@ -83,7 +84,7 @@ export async function publishChat(chatId: number, events: ChatEvent[] | ((tx: Pr
   } catch (error) {
     if (options.strict) throw error;
     // A committed mutation remains successful even if its notification cannot be sent.
-    console.error("Chat notification skipped", error instanceof Error ? error.name : typeof error);
+    logEvent("error", "chat_notification_failed");
   }
 }
 

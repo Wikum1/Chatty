@@ -3,6 +3,7 @@ import jwt from "jsonwebtoken";
 import type { SignOptions } from "jsonwebtoken";
 import { config } from "../config.js";
 import { prisma } from "../prisma.js";
+import { logEvent } from "./logger.js";
 import { removePushSubscriptions } from "../services/push-subscriptions.js";
 import { ApiError } from "./api-error.js";
 
@@ -95,8 +96,8 @@ export async function revokeSession(session: Pick<JwtPayload, "userId" | "sessio
   if (now >= nextPrune) {
     nextPrune = now + 15 * 60 * 1000;
     void prisma.revokedSession.deleteMany({ where: { expiresAt: { lte: new Date(now - 5 * 60 * 1000) } } })
-      .catch(() => console.error("Could not prune expired session records"));
+      .catch(() => logEvent("error", "session_prune_failed"));
     void prisma.activeSession.deleteMany({ where: { expiresAt: { lte: new Date(now) } } })
-      .catch(() => console.error("Could not prune expired active sessions"));
+      .catch(() => logEvent("error", "session_prune_failed"));
   }
 }

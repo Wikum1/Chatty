@@ -5,7 +5,7 @@ import type { SignOptions } from "jsonwebtoken";
 import { isIP } from "node:net";
 import {
   validateAccountMail, validateAi, validateIce, validateMfaKey,
-  validateTrustedProxy, validateUploadDir, validateVapid,
+  validateTrustedProxy, validateUploadDir, validateUploadLimits, validateVapid,
 } from "./config-validation.js";
 
 dotenv.config({ quiet: true });
@@ -158,7 +158,8 @@ if (isProduction && (!trustedProxy || trustedProxy.length !== 1 || trustedProxy[
   throw new Error("TRUSTED_PROXY must explicitly name the same loopback IP as CHATTY_BIND_HOST in production");
 }
 const ice = validateIce(process.env);
-const uploadDir = validateUploadDir(process.env.CHATTY_UPLOAD_DIR);
+const uploadDir = validateUploadDir(process.env.CHATTY_UPLOAD_DIR, isProduction);
+const uploadLimits = validateUploadLimits(process.env);
 validateMfaKey(process.env.CHATTY_MFA_ENCRYPTION_KEY);
 validateAi(process.env);
 validateAccountMail(process.env, clientUrl);
@@ -176,4 +177,5 @@ export const config = {
   trustedProxy,
   ice,
   uploadDir,
+  uploadLimits,
 };

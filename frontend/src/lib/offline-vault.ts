@@ -81,7 +81,7 @@ export async function unlockVault(owner: number, passphrase: string, create: boo
   return crypto.subtle.unwrapKey("raw", wrapped, wrapping, parameters, algorithm, false, keyUses);
 }
 
-export function useVaultKey(owner: number, key: CryptoKey) {
+export function setVaultKey(owner: number, key: CryptoKey) {
   unlocked = { owner, key };
 }
 

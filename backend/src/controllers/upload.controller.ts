@@ -1,10 +1,10 @@
-import { unlink } from "node:fs/promises";
 import type { Request, Response } from "express";
 import { z } from "zod";
 import { prisma } from "../prisma.js";
 import { baseMimeType, getAttachmentFormat } from "../services/attachment-format.js";
-import { maxAttachmentBytes, storeValidatedFile } from "../services/attachment-storage.js";
+import { allocateStoredPath, maxAttachmentBytes, storeValidatedFile } from "../services/attachment-storage.js";
 import { ApiError } from "../utils/api-error.js";
+import { assertSessionActive } from "../utils/jwt.js";
 
 const uploadSchema = z.object({
   dataUrl: z.string().min(1),
@@ -45,22 +45,23 @@ export async function uploadFile(req: Request, res: Response) {
     throw new ApiError(415, "UNSUPPORTED_FILE", "Unsupported file type or file contents do not match");
   }
 
-  const file = await storeValidatedFile(buffer, format.extension);
-  const attachment = await prisma.attachment.create({
-    data: {
-      uploaderId: req.user!.userId,
-      storedPath: file.storedPath,
-      fileName,
-      mimeType: format.mimeType,
-      size: buffer.length,
-      kind,
-      expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000)
-    },
-    select: { id: true, fileName: true, mimeType: true, size: true, kind: true }
-  }).catch(async (error) => {
-    await unlink(file.filename).catch(() => {});
-    throw error;
-  });
+  const storedPath = allocateStoredPath(format.extension);
+  const attachment = await prisma.$transaction(async (tx) => {
+    await assertSessionActive(req.user!, tx);
+    // Reserve the unique database path before publication. Recovery takes the
+    // same row lock; the metadata is visible only after the file is complete.
+    const record = await tx.attachment.create({
+      data: {
+        uploaderId: req.user!.userId, storedPath, fileName, mimeType: format.mimeType,
+        size: buffer.length, kind, expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000)
+      },
+      select: { id: true, fileName: true, mimeType: true, size: true, kind: true }
+    });
+    await storeValidatedFile(buffer, format.extension, storedPath);
+    return record;
+  }, { timeout: 60_000, isolationLevel: "ReadCommitted" });
+  // An ambiguous commit must leave a published file intact. Stale unregistered
+  // files are recovered conservatively by attachment cleanup.
 
   return res.status(201).json({ file: attachment });
 }

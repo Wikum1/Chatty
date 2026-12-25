@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { ZodError } from "zod";
+import { logEvent } from "./logger.js";
 
 export class ApiError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) {
@@ -26,6 +27,6 @@ export function asApiError(error: unknown) {
     case "charset.unsupported": return new ApiError(415, "UNSUPPORTED_ENCODING", "Unsupported request encoding");
   }
   // Request bodies, database error messages, and tokens must stay out of logs.
-  console.error("Unexpected Chatty error", error instanceof Error ? error.name : typeof error);
+  logEvent("error", "internal_error");
   return new ApiError(500, "INTERNAL_ERROR", "Something went wrong");
 }

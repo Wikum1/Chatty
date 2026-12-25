@@ -7,7 +7,7 @@ import { countLegacyQueue, migrateLegacyQueue, protectLegacyQueue } from "@/lib/
 import { clearPushDevice } from "@/lib/push-device";
 import { clearOfflineHistory, countLegacyDrafts, migrateLegacyAssistant, migrateLegacyDrafts, offlineEnabled, rememberIdentity, restoreIdentity,
   offlinePreferenceKey, retireLegacySession, setOfflineEnabled } from "@/lib/offline-store";
-import { hasVault, lockVault, offlineKey, unlockVault, useVaultKey } from "@/lib/offline-vault";
+import { hasVault, lockVault, offlineKey, setVaultKey, unlockVault } from "@/lib/offline-vault";
 import type { User } from "@/lib/types";
 import { contactQuery, readContactLink } from "@/lib/contact-link";
 import { notificationQuery } from "@/lib/notification-link";
@@ -210,7 +210,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!active()) throw new DOMException("The session changed", "AbortError");
     const account = { id: cached.owner, token: current?.sessionId ?? token ?? crypto.randomUUID() };
     if (!current) setSessionId(account.token);
-    useVaultKey(account.id, key);
+    setVaultKey(account.id, key);
     try {
       if (current && user) {
         const recover = async () => {

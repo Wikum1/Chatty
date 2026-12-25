@@ -244,8 +244,35 @@ distributing requests across instances.
 The upload limit is 50 MiB. The API checks file signatures or container
 structure, plus the upload category. Unverified historical files are retained
 and cannot be served through a message without reliable ownership evidence.
-`CHATTY_UPLOAD_DIR` defaults to `uploads` under the backend working directory.
-Keep this directory outside any public web server directory.
+`CHATTY_UPLOAD_DIR` defaults to `uploads` under the backend working directory in
+development. Production requires an explicit absolute, existing local
+directory outside the Chatty project and public web roots. Use a persistent
+volume with hard-link support, such as NTFS on Windows or ext4 on Linux.
+Provision the directory for the backend service account with private access
+(owner-only permissions such as `0700` on POSIX). On Windows, restrict the
+directory ACL to the service account and designated administrators, including
+inherited permissions; Node's POSIX mode flags do not establish Windows ACLs.
+Verify the expected storage volume is mounted before starting the backend.
+When relocating existing storage, stop the backend, back up and copy the entire
+directory structure, then update the private environment. Relative attachment
+paths in MySQL stay the same.
+
+The authenticated upload route admits at most `CHATTY_UPLOAD_CONCURRENCY`
+simultaneous requests per backend process (default 2, range 1–8) before parsing
+the large JSON body. It reserves up to 50 MiB for each admitted request and
+requires `CHATTY_UPLOAD_MIN_FREE_BYTES` additional free space on the storage
+volume (default 268435456, or 256 MiB). Capacity is checked again before writing.
+Busy uploads return 429, insufficient space returns 507, and unavailable
+storage returns 503. The free-space check is conservative and local to one
+process; other filesystem writers can change available space.
+
+The backend reserves the unique attachment path in a database transaction,
+writes an exclusively created temporary file with private mode, syncs and
+closes it, then publishes it through a same-directory hard link. That link
+cannot overwrite an existing file. Only after publication does the metadata
+transaction commit. A failed write rolls back the registration; a published
+file with an uncertain commit is retained for safe recovery. Filesystem
+durability across power loss depends on the target filesystem and storage.
 
 To review cleanup candidates after building the backend, run:
 
@@ -255,16 +282,72 @@ npm run attachments:cleanup -- --dry-run
 
 The default is a dry run. An operator can pass `--apply` after approving the
 reported scope. The command covers expired unclaimed uploads and attachments
-of deleted messages. It preserves ambiguous legacy references and can be
-rerun after a failed or interrupted cleanup.
+of deleted messages. It also reports and recovers recognized temporary files
+and unregistered validated files after a 24-hour grace period. It checks
+the file age, canonical path and database references, waits for concurrent
+attachment registrations using a row lock, and preserves referenced media
+and ambiguous files. A stale temporary hard link for an attached file is
+removed only when its final file is the same inode. Unrecognized files and
+unregistered files in the old legacy directory layout require manual review.
+Run cleanup using the same storage root and schema as the backend. Upgrade
+all writers before applying recovery, including the older UUID-only
+temporary-file format. Cleanup is repeatable after interruption.
 
-Run the attachment regression suite with `npm run test:attachments` from
+Run the focused storage suite with `npm run test:media-storage` and the
+attachment regression suite with `npm run test:attachments` from
 `backend` after building. Set `CHATTY_TEST_DATABASE_URL` to an initialized,
-dedicated MySQL schema named `chatty_attachment_test_*`. The suite uses
+dedicated MySQL schema named `chatty_attachment_test_*` on a disposable instance. The suites use
 synthetic data and its own temporary upload directory. Install the frontend
 dependencies first so the suite can verify messages through Socket.IO.
 
 ## Application security
+
+### Operator database and media recovery
+
+Use the native MySQL 8 client and dump utilities. Provision private, persistent
+backup storage outside the project and media directories, and restrict its ACL
+to the recovery operators. Keep a randomly generated 32-byte base64url
+`CHATTY_BACKUP_KEY` in a separate protected secrets backup. Losing it makes
+the backup unreadable. Keep the application JWT, MFA and VAPID keys in their
+own protected secrets backup.
+
+Stop all application writers and background cleanup for a consistent
+database/media snapshot. Set `CHATTY_BACKUP_QUIESCED=yes` only after they have
+stopped. Supply the following settings to the recovery process through its
+private environment (it does not load the backend .env):
+
+- `CHATTY_BACKUP_DIR`, `CHATTY_BACKUP_MEDIA_DIR` — existing absolute private directories.
+- `CHATTY_BACKUP_DATABASE`, `CHATTY_BACKUP_PORT` — source schema and loopback MySQL port.
+- `CHATTY_BACKUP_MYSQL_OPTIONS` — absolute path to a private MySQL option file with a
+  `[client]` section, user/password and optional TLS settings. Use a read-only
+  backup account with the required dump privileges.
+- `CHATTY_MYSQL_BIN`, `CHATTY_MYSQLDUMP_BIN` — optional absolute executable paths.
+- `CHATTY_BACKUP_RETENTION_DAYS` — age in days for reporting retention candidates (default 30).
+
+From `backend`, run:
+
+```bash
+npm run recovery -- backup
+npm run recovery -- verify <backup-id>
+npm run recovery -- retention
+```
+
+The backup contains individually authenticated AES-256-GCM database and media
+artifacts. An encrypted manifest records their SHA-256 digests, sizes and
+database references. Publication occurs after verification; interrupted
+pending directories require operator review. Retention reports candidates so
+operators can preserve the required verified recovery copies.
+
+For a restore rehearsal, provision a separate isolated MySQL instance with an
+empty `chatty_restore_test_*` schema and empty private media directory. Set
+`CHATTY_RESTORE_DATABASE`, `CHATTY_RESTORE_PORT`,
+`CHATTY_RESTORE_MYSQL_OPTIONS`, and `CHATTY_RESTORE_MEDIA_DIR` for that instance.
+Run `npm run recovery -- restore <backup-id>`. The tool verifies the entire
+backup and rejects populated schemas and the source MySQL server identity.
+Restore failures leave the disposable target for inspection. Compare the
+restored references, permissions and application schema before considering a
+separate authorized production recovery. Keep writers stopped during backup
+and any recovery cutover.
 
 For an existing database, run the additive session update from `backend`
 before starting the updated API:
@@ -291,6 +374,59 @@ dedicated MySQL test schema and frontend dependencies as the attachment suite.
 
 ## Native HTTPS production routing
 
+### Local operations monitoring
+
+From the backend host, use direct loopback requests to `/health` (liveness),
+`/ready` (dependency readiness), and `/metrics` (aggregate counters, memory,
+AI outcomes and worker heartbeats). These routes reject forwarded requests
+and Caddy blocks their public paths. Readiness checks MySQL, available private
+media storage, the durable job table and both background worker heartbeats.
+Probes have a two-second response budget and share short-lived results.
+Alert on sustained 503 responses, low storage space, stalled workers,
+growing pending/expired leases, or increasing failures. Metrics reset on
+process restart; retain structured JSON stdout/stderr through the service
+manager with restricted access and rotation. Logs allow only predefined
+operational events and bounded fields, excluding request bodies, URLs,
+credentials and provider error text. Keep the health collector on the host
+or behind an independently authenticated management connection.
+
+### Continuous integration
+
+`.github/workflows/quality.yml` runs locked backend/frontend installs, the
+Node test suites against disposable native MySQL schemas, TypeScript checks,
+frontend lint, production builds and high-severity dependency audits. It uses
+read-only repository permissions and synthetic test credentials; it has no
+deployment job. The first GitHub-hosted run is still required to verify the
+runner setup and report external npm advisory results.
+
+### Production release and incident runbook
+
+Before a release, require passing hosted CI and dependency audit, provision the
+private persistent media volume, install and validate the current additive SQL
+updates against a disposable copy, and complete an encrypted database/media
+backup and restore rehearsal on separate disposable MySQL servers. Keep the
+backup key separate from the backup files. Stop backend writers before the
+scheduled backup and set `CHATTY_BACKUP_QUIESCED=yes` only for that verified
+quiescent window. Never point the recovery tool at a production schema: it
+intentionally accepts only an empty `chatty_restore_test_*` schema on another
+MySQL server. Production recovery cutover requires a separately authorized,
+operator-run process.
+
+For application rollback, stop writers, retain logs and the current backup,
+restore the previous application artifact and leave additive database tables
+in place. Do not drop migration tables or remove media during rollback. For a
+security incident, close public routing at Caddy, preserve the affected
+database, media and restricted service logs, rotate the affected credentials
+through the secret manager, and verify sessions and push registrations before
+reopening traffic. Keep `/health`, `/ready` and `/metrics` on loopback or an
+authenticated management path. Do not include credentials, message content or
+private media in incident reports.
+
+Release acceptance also requires a real HTTPS/WSS check through the deployed
+Caddy host, external AI and VAPID delivery checks when enabled, cross-network
+TURN calls, and physical-device installation, offline and accessibility
+checks. Local tests do not establish those external runtime conditions.
+
 The root `Caddyfile` configures a single public HTTPS origin. Caddy forwards
 `/api` and `/api/*` directly to Express, including uploads, authenticated media
 downloads and push endpoints. It forwards `/socket.io` and `/socket.io/*`
@@ -313,7 +449,11 @@ PORT=5000
 CHATTY_BIND_HOST=127.0.0.1
 TRUSTED_PROXY=127.0.0.1
 CLIENT_URL=https://chatty.example.com
+CHATTY_UPLOAD_DIR=/var/lib/chatty/media
 ```
+
+Replace the storage directory with the provisioned path on the deployment
+host (for example, an existing `D:/ChattyMedia` on Windows).
 
 The backend requires a loopback listener and an explicit matching trusted IP in
 production. Caddy is the public-facing proxy on the same host. It overwrites

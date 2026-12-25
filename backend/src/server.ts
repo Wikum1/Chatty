@@ -5,6 +5,7 @@ import { prisma } from "./prisma.js";
 import { initSocket } from "./socket/index.js";
 import { startMessageMaintenance } from "./services/scheduled-messages.service.js";
 import { startPushDelivery } from "./services/web-push.js";
+import { logEvent } from "./utils/logger.js";
 
 const server = http.createServer(app);
 const io = initSocket(server);
@@ -21,10 +22,10 @@ async function shutdown(reason: string, exitCode = 0) {
 
   isShuttingDown = true;
 
-  console.log(`[Chatty] Shutting down: ${reason}`);
+  logEvent("info", "shutdown", { exitCode, reason });
 
   const timeout = setTimeout(() => {
-    console.error("[Chatty] Shutdown timed out");
+    logEvent("error", "shutdown_timeout");
     process.exit(1);
   }, SHUTDOWN_TIMEOUT);
 
@@ -40,7 +41,7 @@ async function shutdown(reason: string, exitCode = 0) {
       await action();
     } catch {
       failed = true;
-      console.error(`[Chatty] Cleanup failed: ${name}`);
+      logEvent("error", "cleanup_failed", { component: name });
     }
   }
 
@@ -57,9 +58,9 @@ async function shutdown(reason: string, exitCode = 0) {
   process.exitCode = failed ? 1 : exitCode;
 
   if (failed) {
-    console.error("[Chatty] Shutdown completed with errors");
+    logEvent("error", "shutdown", { exitCode: 1 });
   } else {
-    console.log("[Chatty] Shutdown completed");
+    logEvent("info", "shutdown", { exitCode });
   }
 }
 
@@ -67,7 +68,7 @@ async function bootstrap() {
   try {
     await prisma.$connect();
 
-    console.log("[Chatty] Database connected");
+    logEvent("info", "database_connected");
 
     if (isShuttingDown) return;
 
@@ -75,22 +76,16 @@ async function bootstrap() {
       stopMaintenance = startMessageMaintenance();
       stopPushDelivery = startPushDelivery(io.isPushInviteActive);
 
-      console.log(`[Chatty] API running on port ${config.port}`);
-
-      console.log(
-        `[Chatty] Environment: ${
-          config.isProduction ? "production" : "development"
-        }`,
-      );
+      logEvent("info", "startup", { port: config.port, environment: config.nodeEnv });
     });
   } catch {
-    console.error("[Chatty] Server startup failed");
+    logEvent("error", "startup_failed");
     await shutdown("Startup failure", 1);
   }
 }
 
-server.on("error", (error: NodeJS.ErrnoException) => {
-  console.error(`[Chatty] HTTP server error: ${error.code || "UNKNOWN"}`);
+server.on("error", () => {
+  logEvent("error", "server_error");
 
   void shutdown("HTTP server failure", 1);
 });

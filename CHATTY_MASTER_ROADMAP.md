@@ -33,9 +33,9 @@ The December 7 baseline rerun passed all 45 backend tests, both production build
 | M16 PWA | Browser integration verified | Move to M17. Actual OS installations on physical devices remain in the M20 checklist. |
 | M17 Offline synchronization | Verified in production Edge build | Move to M18. Test eviction and longer offline sessions on physical devices during M20. |
 | M18 Push | Implemented and verified with disposable MySQL and mocks. Live acceptance pending. | Verify the live schema and migration, real VAPID delivery, and notification behavior on physical devices. |
-| M19 Infrastructure | M19.1–M19.4 implemented, local verification passed | Native Node.js deployment, environment validation, same-origin HTTPS reverse proxy configuration and durable MySQL push jobs are implemented. Production proxy/TLS and deployment migration acceptance, shared state where needed, secure object storage, backup recovery, health and telemetry, and CI remain pending. Docker/Compose and Redis are deferred. Exercise recovery locally before deployment. |
-| M20 Security and performance | Partial foundation | Run maintained unit, integration and end-to-end suites, dependency audit, privacy and accessibility checks, installation and offline tests, responsive/device checks, baseline performance, schema integrity and production builds. Record environment and evidence for each claimed result. |
-| M21 Deployment readiness | Pending | Prepare hosting and domain configuration, database upgrade and rollback instructions, runbooks, real-device and cross-network test procedures, and a release report. Actual deployment requires explicit approval. |
+| M19 Infrastructure | M19.1–M19.8 implemented; hosted CI run pending | Native Node.js deployment, environment validation, same-origin HTTPS routing, durable MySQL push jobs, secure local media, encrypted backup/recovery, structured redacted logs, local-only readiness, operational metrics and least-privilege GitHub Actions checks are implemented. Production acceptance and first hosted CI run remain pending. Docker/Compose and Redis are deferred. |
+| M20 Security and performance | Local automated QA passed; external/manual checks pending | 158 backend and 16 frontend tests passed across disposable MySQL/local fixtures; TypeScript, frontend lint and production builds passed. The npm audit endpoint was unreachable, and physical-device, assistive-technology, deployed-network and performance checks remain open. |
+| M21 Deployment readiness | Runbooks and release report complete; not production-ready | Native deployment, migration, backup, rollback and incident steps are documented. Production HTTPS/WSS, public Caddy, external providers, persistent hosting and device verification remain release gates. |
 
 ## M9 delivery phases
 
@@ -163,3 +163,41 @@ Changes to an existing deployment need a reviewed additive SQL migration, a veri
 - Delivery rechecks recipient membership, session revocation/version/expiry, mute/block settings, preferences, message visibility and the current registration fingerprint. Job rows carry identifiers and operational metadata; push credentials and previews are resolved at delivery. Matching conditional cleanup protects rotated registrations from stale 404/410 results. Live call alerts are skipped when signaling state is gone after a restart or call cancellation.
 - The final migration was applied to an isolated MySQL 8 disposable pre-M19.4 schema containing user, message, scheduled-message and subscription fixtures. All fixture records were retained and Prisma reported zero schema drift. The backend TypeScript check and production build, six durable-queue tests, eleven push/scheduled/media/privacy/administration regressions and eleven frontend notification/push tests passed.
 - Relay submission remains at-least-once within expiry and attempt limits; a crash between relay acceptance and recording success may produce another submission. Stable topics and notification IDs suppress presentation duplicates where supported. Live target migration, real VAPID delivery and external device acceptance remain pending. Active call signaling remains local to one backend process.
+
+### M19.5 Secure Media Storage
+
+- Verified exclusive temporary writes, file sync, hard-link publication without overwrite, and failure cleanup. New temporary filenames identify their final path. Attachment registration reserves the unique path before writing and commits with the published file; uncertain commits leave recoverable files.
+- Added configurable free-space protection and bounded upload concurrency before JSON body parsing, with capacity rechecks before writing and slot release after completion, parse failure or disconnect. Production requires a provisioned absolute private local directory outside the project; POSIX ownership/mode checks and Windows canonical path/junction checks prevent unsafe paths. Existing attachment paths remain relative to the configured root.
+- Extended explicit dry-run/apply cleanup with a 24-hour grace period for recognized temporary and unregistered validated files. Locking reads protect in-flight registrations, and reference checks preserve attached media, legacy references and ambiguous files. Legacy unregistered storage remains subject to manual provenance review.
+- All five focused storage tests, 13 attachment/advanced-messaging/scheduled-media regressions, 14 targeted configuration tests and two production-routing tests passed on isolated storage and disposable MySQL where required. Windows atomic publishing, collision cleanup, junction rejection, disk admission, aborted upload release and stale recovery were exercised. Final backend TypeScript check and build passed. No schema change or new dependency.
+- Target deployment still requires provisioning and verifying the persistent volume, Windows ACLs where applicable, and filesystem hard-link/power-loss behavior. Free-space reservations and concurrency are process-local. Cleanup remains an explicit operator operation.
+
+### M19.6 Database Backup and Recovery
+
+- Added native MySQL 8 encrypted database/media backup, authenticated manifests and integrity checks, reference/size validation, explicit writer quiescence, and configurable retention candidate reporting. Restore is restricted to empty disposable schemas on a different MySQL server identity with separate empty media storage.
+- The recovery regression passed against two independently initialized loopback MySQL instances. A seeded database and private media file were restored, source and nonempty-target restores were rejected, and modified ciphertext failed verification. No live database was used.
+- The README documents private options files, backup-key custody, recovery rehearsal and retention. Production backup scheduling, ACLs, off-host copies and authorized recovery cutover remain operator acceptance tasks.
+
+### M19.7 Health, Logging and Monitoring
+
+- Added structured JSON operational events with allowlisted event names and bounded fields. Arbitrary errors, URLs, request bodies, headers and credential-like fields are not serialized. HTTP, AI, worker and bounded server error counters are exposed through local-only `/metrics`.
+- `/health` and `/ready` reject non-loopback and forwarded requests. Readiness checks database access, media storage capacity, the durable push-job table and worker heartbeats; responses are uncached and probe work is bounded/cached briefly. Caddy also blocks these diagnostic routes publicly.
+- Focused health/redaction and M19.3 routing tests passed against a disposable local MySQL schema. Backend build passed earlier in this milestone. These checks verify application behavior locally; public proxy reachability, hosting telemetry collection and alert thresholds remain deployment-specific.
+
+### M19.8 CI/CD Automation
+
+- Added `.github/workflows/quality.yml` for backend and frontend locked installs, complete Node test suites, disposable MySQL schemas on two native isolated MySQL instances, TypeScript, lint, production builds and high-severity npm audit checks.
+- Workflow permissions are limited to `contents: read`; it has no deployment or publication job and uses synthetic CI-only database/JWT fixtures. It does not install Docker or use external service credentials.
+- Workflow syntax and behavior require the first GitHub-hosted run for runner-level verification. No CI run or external audit result is claimed from this workspace.
+
+### M20 Final Quality Assurance
+
+- The comprehensive backend suite passed 157 tests against a disposable MySQL schema; the encrypted backup/restore test passed separately on clean source and target MySQL instances to avoid fixture media contamination. Combined backend result: 158 passed, zero failed. The 16 frontend session, notifications, push-recovery and routing tests passed.
+- Backend TypeScript/build, frontend TypeScript, ESLint and optimized production build passed. Fresh disposable schemas were synchronized to the Prisma schema; M19.4 additive SQL migration compatibility had already been verified on isolated MySQL in that milestone. No live database was used.
+- AI provider behavior and push relay outcomes are mocked in tests. Local database, Socket.IO and storage paths receive integration coverage. Physical PWA/offline use, assistive technology, responsive visual review, meaningful performance baselines, live AI/VAPID/TURN and deployed HTTPS remain unverified. `npm audit` could not reach its configured mirror or the npm registry from this workspace, so dependency advisory results remain pending.
+
+### M21 Deployment Readiness
+
+- README now includes native operator release, backup rehearsal, additive migration, application rollback and incident response procedures. `RELEASE_READINESS.md` records evidence and outstanding release gates.
+- Caddy path, header and proxy behavior is covered by focused tests; the Caddy executable is unavailable here, so its parser and a live TLS/WSS endpoint could not be exercised. No live database, media, DNS, deployment or external services were touched.
+- Release status is **not ready for production** until hosted CI and dependency audit pass, the deployment host and persistent media volume are verified, and the public HTTPS, cross-network TURN, external provider and physical-device checks are completed. Production recovery cutover must use a separately authorized operator process; the development recovery tool is deliberately restricted to a different disposable MySQL server.

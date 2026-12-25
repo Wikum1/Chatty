@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmdirSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
@@ -9,6 +10,8 @@ import dotenv from "dotenv";
 import webPush from "web-push";
 
 const fixtureDir = fileURLToPath(new URL(".", import.meta.url));
+const productionUploadDir = realpathSync.native(mkdtempSync(path.join(tmpdir(), "chatty-config-storage-")));
+test.after(() => rmdirSync(productionUploadDir));
 const fixture = {
   DATABASE_URL: "mysql://fixture:password@localhost:3306/chatty_config_fixture",
   JWT_SECRET: randomBytes(48).toString("hex"),
@@ -43,7 +46,7 @@ function load(settings = {}) {
       const { stun, turn, relayOnly } = config.ice;
       console.log(JSON.stringify({
         nodeEnv: config.nodeEnv, port: config.port, bindHost: config.bindHost ?? null, clientUrl: config.clientUrl,
-        jwtExpiresIn: config.jwtExpiresIn, trustedProxy: config.trustedProxy, uploadDir: config.uploadDir,
+        jwtExpiresIn: config.jwtExpiresIn, trustedProxy: config.trustedProxy, uploadDir: config.uploadDir, uploadLimits: config.uploadLimits,
         stun, turn, relayOnly, mfa: totpKeyReady(),
         ai: createAiProvider()?.name ?? null,
         mail: !!createAccountMailer(), push: !!pushConfiguration()
@@ -73,6 +76,7 @@ test("defaults and blank optional services start without credentials", () => {
   assert.deepEqual(config, {
     nodeEnv: "development", port: 5000, bindHost: null, clientUrl: "http://localhost:3000", jwtExpiresIn: "7d",
     trustedProxy: false, uploadDir: path.join(fixtureDir, "uploads"),
+    uploadLimits: { minFreeBytes: 256 * 1024 * 1024, concurrency: 2 },
     stun: ["stun:stun.l.google.com:19302"], turn: [], relayOnly: false,
     mfa: false, ai: null, mail: false, push: false,
   });
@@ -88,7 +92,8 @@ test("production accepts normalized HTTPS origin and complete optional settings"
   const config = accepted({
     NODE_ENV: "production", CLIENT_URL: "https://CHATTY.example:443/", PORT: "8443",
     JWT_EXPIRES_IN: "2h", DATABASE_URL: "mysql://fixture:p%40ss@[::1]:3306/chatty_db?connection_limit=5",
-    TRUSTED_PROXY: "127.0.0.1", CHATTY_UPLOAD_DIR: fixtureDir,
+    TRUSTED_PROXY: "127.0.0.1", CHATTY_UPLOAD_DIR: productionUploadDir,
+    CHATTY_UPLOAD_MIN_FREE_BYTES: "1048576", CHATTY_UPLOAD_CONCURRENCY: "3",
     CHATTY_MFA_ENCRYPTION_KEY: randomBytes(32).toString("base64url"),
     CHATTY_STUN_URLS: "stun:stun.fixture.test:3478, stuns:[::1]:5349",
     ...turn, CHATTY_TURN_RELAY_ONLY: "true", ...gemini, GEMINI_IMAGE_MODEL: "fixture-image", ...mail, ...push,
@@ -99,7 +104,8 @@ test("production accepts normalized HTTPS origin and complete optional settings"
   assert.equal(config.jwtExpiresIn, "2h");
   assert.equal(config.bindHost, "127.0.0.1");
   assert.deepEqual(config.trustedProxy, ["127.0.0.1"]);
-  assert.equal(config.uploadDir, path.resolve(fixtureDir));
+  assert.equal(config.uploadDir, productionUploadDir);
+  assert.deepEqual(config.uploadLimits, { minFreeBytes: 1048576, concurrency: 3 });
   assert.equal(config.turn.length, 2);
   assert.equal(config.stun.length, 2);
   assert.equal(config.relayOnly, true);
@@ -122,7 +128,8 @@ test("Groq, local account mail, explicit direct connections and lazy upload path
   assert.equal(config.mail, true);
 });
 
-const production = { NODE_ENV: "production", CLIENT_URL: "https://chatty.example", TRUSTED_PROXY: "127.0.0.1" };
+const production = { NODE_ENV: "production", CLIENT_URL: "https://chatty.example", TRUSTED_PROXY: "127.0.0.1",
+  CHATTY_UPLOAD_DIR: productionUploadDir };
 test("explicit development bind and production IPv6 loopback are supported", () => {
   assert.equal(accepted({ CHATTY_BIND_HOST: "0.0.0.0" }).bindHost, "0.0.0.0");
   const ipv6 = accepted({ ...production, CHATTY_BIND_HOST: "::1", TRUSTED_PROXY: "::1" });
@@ -177,6 +184,14 @@ const invalid = [
   ["CHATTY_UPLOAD_DIR", { CHATTY_UPLOAD_DIR: " " }],
   ["CHATTY_UPLOAD_DIR", { CHATTY_UPLOAD_DIR: fileURLToPath(import.meta.url) }],
   ["CHATTY_UPLOAD_DIR", { CHATTY_UPLOAD_DIR: path.parse(fixtureDir).root }],
+  ["CHATTY_UPLOAD_DIR", { ...production, CHATTY_UPLOAD_DIR: "" }],
+  ["CHATTY_UPLOAD_DIR", { ...production, CHATTY_UPLOAD_DIR: "uploads" }],
+  ["CHATTY_UPLOAD_DIR", { ...production, CHATTY_UPLOAD_DIR: fixtureDir }],
+  ["CHATTY_UPLOAD_DIR", { ...production, CHATTY_UPLOAD_DIR: path.join(productionUploadDir, "missing") }],
+  ["CHATTY_UPLOAD_MIN_FREE_BYTES", { CHATTY_UPLOAD_MIN_FREE_BYTES: "-1" }],
+  ["CHATTY_UPLOAD_MIN_FREE_BYTES", { CHATTY_UPLOAD_MIN_FREE_BYTES: "1.5" }],
+  ["CHATTY_UPLOAD_CONCURRENCY", { CHATTY_UPLOAD_CONCURRENCY: "0" }],
+  ["CHATTY_UPLOAD_CONCURRENCY", { CHATTY_UPLOAD_CONCURRENCY: "9" }],
   ["CHATTY_AI_PROVIDER", { CHATTY_AI_PROVIDER: "unknown" }],
   ["GEMINI_API_KEY", { ...gemini, GEMINI_API_KEY: "" }],
   ["GEMINI_MODEL", { ...gemini, GEMINI_MODEL: "broken model" }],

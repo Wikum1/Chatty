@@ -1,6 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { Server, Socket } from "socket.io";
 import { prisma } from "../prisma.js";
+import { logEvent } from "../utils/logger.js";
 import { enqueueCallPush, type CallInvite } from "../services/web-push.js";
 import { authorizeChatAction, withChatLock } from "../services/chat-access.js";
 import { ApiError } from "../utils/api-error.js";
@@ -95,7 +96,7 @@ export function createCalling(io: Server, {
     }
     const write = save().then((saved) => {
       if (!saved) {
-        console.error("Could not save call history");
+        logEvent("error", "call_history_failed");
         return;
       }
       io.to(userRoom(call.callerId)).to(userRoom(call.calleeId)).emit("call:history-changed", {});

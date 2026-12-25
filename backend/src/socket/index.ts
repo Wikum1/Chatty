@@ -3,6 +3,7 @@ import { Server } from "socket.io";
 import { z } from "zod";
 import { config } from "../config.js";
 import { prisma } from "../prisma.js";
+import { logEvent } from "../utils/logger.js";
 import { ensureChatMember, ensurePublisher, withChatLock } from "../services/chat-access.js";
 import { createMessage, deleteMessageForEveryone, editMessage } from "../services/message.service.js";
 import { recordReceipts } from "../services/message-receipts.service.js";
@@ -60,7 +61,7 @@ export function initSocket(server: HttpServer, callingTimeouts?: CallingTimeouts
         data: { isOnline, lastSeen }
       });
       if (changed.count && isOnline === online.has(userId)) await publishPresence(userId, isOnline, lastSeen);
-    }).catch(() => console.error("Could not update presence")).finally(() => {
+    }).catch(() => logEvent("error", "presence_failed")).finally(() => {
       if (presenceWrites.get(userId) === next) presenceWrites.delete(userId);
     });
     presenceWrites.set(userId, next);

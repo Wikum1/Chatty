@@ -3,7 +3,7 @@
 https://{$CHATTY_PUBLIC_HOST} {
 	header Strict-Transport-Security "max-age=31536000"
 
-	@internal path /health /health/* /ready /ready/* /uploads /uploads/*
+	@internal path /health /health/* /ready /ready/* /uploads /uploads/* /metrics /metrics/*
 	handle @internal {
 		respond 404
 	}

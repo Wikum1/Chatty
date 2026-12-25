@@ -1,7 +1,6 @@
 import { config } from "./config.js";
 import cors from "cors";
 import express from "express";
-import { prisma } from "./prisma.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 import { createAiRouter } from "./routes/ai.routes.js";
 import { authRouter } from "./routes/auth.routes.js";
@@ -25,6 +24,8 @@ import {
 import { ApiError } from "./utils/api-error.js";
 import { rateLimit } from "./utils/rate-limit.js";
 import { proxyClientAddress } from "./utils/production-proxy.js";
+import { internalDiagnostics, readiness } from "./services/health.js";
+import { measureHttpRequest, operationsMetrics } from "./services/operations-metrics.js";
 import {
   checkOrigin,
   clientOrigin,
@@ -33,6 +34,7 @@ import {
 } from "./utils/http-session.js";
 
 export const app = express();
+app.use(measureHttpRequest);
 const maintenanceExceptions = new Set([
   "/media/session",
   "/reports",
@@ -84,25 +86,15 @@ app.use("/api/media", mediaRouter);
 app.use("/api/uploads", uploadRouter);
 app.use("/api", express.json({ limit: "128kb", inflate: false }));
 
-app.get("/health", (_req, res) => {
+app.get("/health", internalDiagnostics, (_req, res) => {
   res.json({ status: "ok", app: "Chatty API" });
 });
-app.get("/ready", async (_req, res) => {
-  res.set("Cache-Control", "no-store");
-
-  try {
-    await prisma.$queryRaw`SELECT 1`;
-
-    res.status(200).json({
-      status: "ready",
-      database: "connected",
-    });
-  } catch {
-    res.status(503).json({
-      status: "not_ready",
-      database: "unavailable",
-    });
-  }
+app.get("/ready", internalDiagnostics, async (_req, res) => {
+  const report = await readiness();
+  res.status(report.status === "ready" ? 200 : 503).json(report);
+});
+app.get("/metrics", internalDiagnostics, (_req, res) => {
+  res.json({ uptimeSeconds: Math.floor(process.uptime()), memoryBytes: process.memoryUsage.rss(), ...operationsMetrics() });
 });
 app.use("/api/admin", adminRouter);
 app.use("/api/push", pushRouter);

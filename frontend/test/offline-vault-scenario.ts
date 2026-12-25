@@ -2,7 +2,7 @@ import { setSessionId } from "../src/lib/api";
 import { countLegacyQueue, listQueuedMessages, migrateLegacyQueue, removeQueuedMessage, saveQueuedMessage } from "../src/lib/messageQueue";
 import { migrateLegacyDrafts, rememberHistory, rememberIdentity, rememberOfflineMedia, restoreHistory, restoreIdentity,
   restoreOfflineDraft, restoreOfflineMedia, retireLegacySession, setOfflineEnabled } from "../src/lib/offline-store";
-import { lockVault, openOffline, sealOffline, unlockVault, useVaultKey, vaultRequest } from "../src/lib/offline-vault";
+import { lockVault, openOffline, sealOffline, setVaultKey, unlockVault, vaultRequest } from "../src/lib/offline-vault";
 import type { Message } from "../src/lib/types";
 
 function check(condition: unknown, message: string): asserts condition {
@@ -58,7 +58,7 @@ async function runOfflineVaultScenario() {
   setSessionId(account.token);
   const key = await unlockVault(account.id, phrase, true);
   check(!key.extractable, "Unlocked data key must be nonextractable");
-  useVaultKey(account.id, key);
+  setVaultKey(account.id, key);
   check((await listQueuedMessages(account)).length === 0, "Legacy queue must never be read by automatic sync");
   check(await countLegacyQueue(account.id) === 1, "Legacy source must remain before migration");
   await migrateLegacyQueue(account);
@@ -91,14 +91,14 @@ async function runOfflineVaultScenario() {
   await rejected(() => unlockVault(account.id, "incorrect passphrase", false), "Wrong passphrases must fail");
 
   setSessionId(other.token);
-  useVaultKey(other.id, await unlockVault(other.id, phrase, true));
+  setVaultKey(other.id, await unlockVault(other.id, phrase, true));
   check(!await restoreOfflineDraft(account, 42), "Changing accounts must lock the first owner's draft");
   check((await listQueuedMessages(other)).length === 0, "The second account must not see the first account queue");
   await rejected(() => removeQueuedMessage({ id: account.id, token: other.token }, queueId), "The second account must not delete the first account queue");
   await rejected(() => saveQueuedMessage(entries[0], other.token), "The second account must not update the first account queue");
   const recovered = { id: account.id, token: crypto.randomUUID() };
   setSessionId(recovered.token);
-  useVaultKey(recovered.id, await unlockVault(recovered.id, phrase, false));
+  setVaultKey(recovered.id, await unlockVault(recovered.id, phrase, false));
   check((await restoreIdentity(recovered))?.id === account.id, "Offline identity must survive reauthentication independently of the cookie");
   check((await restoreHistory(recovered, 42))?.messages[0].content === message.content, "Encrypted history must reopen offline");
   check(await (await restoreOfflineMedia(recovered, 123))?.text() === "Cached attachment", "Cached attachment must reopen offline");

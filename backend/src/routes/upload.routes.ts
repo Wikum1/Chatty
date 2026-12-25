@@ -3,11 +3,24 @@ import { uploadFile } from "../controllers/upload.controller.js";
 import { requireAuth } from "../middleware/auth.js";
 import { rateLimit } from "../utils/rate-limit.js";
 import { ApiError } from "../utils/api-error.js";
+import { acquireUploadSlot } from "../services/attachment-storage.js";
 
 export const uploadRouter = Router();
 
 uploadRouter.use(requireAuth);
-uploadRouter.post("/", rateLimit(30, 60000, (req) => String(req.user!.userId)), json({ limit: "70mb", inflate: false }), uploadFile);
+const parseUpload = json({ limit: "70mb", inflate: false });
+uploadRouter.post("/", rateLimit(30, 60000, (req) => String(req.user!.userId)), async (req, res) => {
+  const release = await acquireUploadSlot();
+  try {
+    if (req.aborted || res.destroyed) return;
+    await new Promise<void>((resolve, reject) => {
+      parseUpload(req, res, (error?: unknown) => error ? reject(error) : resolve());
+    });
+    if (!req.aborted && !res.destroyed) await uploadFile(req, res);
+  } finally {
+    release();
+  }
+});
 
 const handleUploadParseError: ErrorRequestHandler = (error: { type?: string }, _req, res, next) => {
   switch (error.type) {

@@ -2,6 +2,7 @@ import { ECDH } from "node:crypto";
 import type { Message, Prisma, PushSubscription } from "@prisma/client";
 import webPush from "web-push";
 import { prisma } from "../prisma.js";
+import { logEvent } from "../utils/logger.js";
 import { canonicalKey, hashPushValue, validateVapid, type PushConfiguration } from "../config-validation.js";
 import { advancePushFanout, renewPushLease, retryPushJob, startPushJobWorker,
   type ClaimedPushJob, type PushJobProcessor, type PushJobResult } from "./push-job-queue.js";
@@ -37,7 +38,7 @@ let configuration: PushConfiguration | null | undefined;
 export function pushConfiguration() {
   if (configuration !== undefined) return configuration;
   try { configuration = validateVapid(process.env); }
-  catch { configuration = null; console.error("Chatty Web Push configuration is invalid."); }
+  catch { configuration = null; logEvent("error", "push_configuration_invalid"); }
   return configuration;
 }
 
@@ -87,7 +88,7 @@ export async function enqueueCallPush(chatId: number, actorId: number, recipient
     })), skipDuplicates: true });
   } catch {
     // A live signaling call can still proceed if the database is unavailable.
-    console.warn("Chatty call push enqueue did not complete.");
+    logEvent("warn", "push_enqueue_failed");
   }
 }
 

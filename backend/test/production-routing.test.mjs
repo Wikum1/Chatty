@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { readFileSync, mkdtempSync, rmSync } from "node:fs";
+import { lstat, realpath } from "node:fs/promises";
 import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -27,6 +28,7 @@ const { initSocket } = await import("../dist/socket/index.js");
 const { prisma } = await import("../dist/prisma.js");
 const { signToken, verifyToken } = await import("../dist/utils/jwt.js");
 const { csrfToken, setSessionCookie } = await import("../dist/utils/http-session.js");
+const { storageRoot } = await import("../dist/services/attachment-storage.js");
 
 test("Caddy configuration uses HTTPS, exact API/socket paths and private upstreams", () => {
   const caddy = readFileSync(new URL("../../Caddyfile", import.meta.url), "utf8");
@@ -56,6 +58,10 @@ function getResponse(base, pathname, headers = {}, method = "GET", body) {
 }
 
 test("loopback production API and Socket.IO enforce forwarded HTTPS, origin, cookie and CSRF", { timeout: 30000 }, async (t) => {
+  const resolved = await realpath(config.uploadDir);
+  assert.equal(path.relative(resolved, config.uploadDir), "", "Runtime and configuration canonical paths must match");
+  assert.equal((await lstat(resolved)).isDirectory(), true);
+  await storageRoot();
   // Prisma operations are fixture responses throughout this test.
   prisma.$queryRaw = async () => [{ id: 1 }];
   prisma.activeSession.findUnique = async () => ({ id: 1 });
@@ -67,6 +73,7 @@ test("loopback production API and Socket.IO enforce forwarded HTTPS, origin, coo
     attachment = { ...data, id: "fixture-attachment" };
     return { id: attachment.id, fileName: data.fileName, mimeType: data.mimeType, size: data.size, kind: data.kind };
   };
+  prisma.$transaction = async (action) => action(prisma);
   prisma.message.findFirst = async ({ where }) => where.id === 1 && where.chat.members.some.userId === 1
     ? { attachment }
     : null;
@@ -171,7 +178,7 @@ test("loopback production API and Socket.IO enforce forwarded HTTPS, origin, coo
   assert.equal(blockedUpload.status, 403);
   const uploaded = await getResponse(publicFixture, "/api/uploads",
     { ...uploadHeaders, "X-Chatty-CSRF": csrf }, "POST", uploadBody);
-  assert.equal(uploaded.status, 201);
+  assert.equal(uploaded.status, 201, uploaded.body);
   assert.equal(JSON.parse(uploaded.body).file.size, contents.length);
 
   const mediaHeaders = { ...headers, "X-Chatty-Media": "1" };

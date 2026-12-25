@@ -2,6 +2,7 @@ import { unlink } from "node:fs/promises";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../prisma.js";
 import { isMissingFile, resolveStoredFile } from "./attachment-storage.js";
+import { recoverAttachmentFiles } from "./attachment-recovery.js";
 
 export async function cleanupAttachments({ dryRun = true, now = new Date() } = {}) {
   const eligible: Prisma.AttachmentWhereInput = {
@@ -27,7 +28,7 @@ export async function cleanupAttachments({ dryRun = true, now = new Date() } = {
       take: 100,
       select: { id: true }
     });
-    if (!batch.length) return result;
+    if (!batch.length) break;
 
     for (const { id } of batch) {
       try {
@@ -66,4 +67,6 @@ export async function cleanupAttachments({ dryRun = true, now = new Date() } = {
     }
     after = batch[batch.length - 1].id;
   }
+  const recovery = await recoverAttachmentFiles({ dryRun, now });
+  return { ...result, retryable: result.retryable + recovery.retryable, recovery };
 }

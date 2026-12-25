@@ -1,5 +1,5 @@
 import { createECDH, createHash } from "node:crypto";
-import { accessSync, constants, statSync } from "node:fs";
+import { accessSync, constants, lstatSync, realpathSync, statSync } from "node:fs";
 import { isIP } from "node:net";
 import path from "node:path";
 import express from "express";
@@ -67,14 +67,40 @@ export function validateIce(env: NodeJS.ProcessEnv) {
   return { stun, turn, turnSecret, relayOnly: relay === "true" };
 }
 
-export function validateUploadDir(value: string | undefined) {
+export function validateUploadDir(value: string | undefined, production = false) {
   const directory = value || "uploads";
+  if (production && (!value || !path.isAbsolute(value))) {
+    throw new Error("CHATTY_UPLOAD_DIR must be an explicit absolute private storage directory in production");
+  }
   try {
     if (!directory.trim() || /[\x00-\x1f\x7f]/.test(directory)) throw Error();
     const root = path.resolve(directory);
     if (root === path.parse(root).root) throw Error();
     if (process.platform === "win32" && root.slice(path.parse(root).root.length).split(path.sep).some((part) =>
       /[<>:"|?*]|[ .]$|^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part))) throw Error();
+    if (production) {
+      // Check link traversal separately from canonicalization. Windows may
+      // expand an ordinary 8.3 short name into its long name.
+      let directory = root;
+      while (true) {
+        if (!lstatSync(directory).isDirectory()) throw Error();
+        const parent = path.dirname(directory);
+        if (parent === directory) break;
+        directory = parent;
+      }
+      const actual = realpathSync.native(root);
+      const project = realpathSync.native(path.resolve(import.meta.dirname, "../.."));
+      const within = (parent: string, child: string) => {
+        const relative = path.relative(parent, child);
+        return relative === "" || (!relative.startsWith(".." + path.sep) && relative !== ".." && !path.isAbsolute(relative));
+      };
+      const info = statSync(actual);
+      if (within(project, actual) || within(actual, project) ||
+        !info.isDirectory() || (process.platform === "win32" && actual.startsWith("\\\\")) ||
+        (process.platform !== "win32" && (info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0))) throw Error();
+      accessSync(actual, constants.W_OK | constants.X_OK);
+      return actual;
+    }
     // Missing directories can be created lazily by attachment storage.
     let parent = root;
     while (true) {
@@ -90,8 +116,24 @@ export function validateUploadDir(value: string | undefined) {
       }
     }
   } catch {
+    if (production) throw new Error("CHATTY_UPLOAD_DIR must be an existing, writable, private local directory outside the project in production");
     throw new Error("CHATTY_UPLOAD_DIR must be a writable directory or a path that can be created");
   }
+}
+
+export function validateUploadLimits(env: NodeJS.ProcessEnv) {
+  function integer(name: string, fallback: number, minimum: number, maximum: number) {
+    const raw = env[name] || String(fallback);
+    const value = Number(raw);
+    if (!/^\d+$/.test(raw) || !Number.isSafeInteger(value) || value < minimum || value > maximum) {
+      throw new Error(`${name} must be an integer from ${minimum} to ${maximum}`);
+    }
+    return value;
+  }
+  return {
+    minFreeBytes: integer("CHATTY_UPLOAD_MIN_FREE_BYTES", 256 * 1024 * 1024, 0, Number.MAX_SAFE_INTEGER),
+    concurrency: integer("CHATTY_UPLOAD_CONCURRENCY", 2, 1, 8)
+  };
 }
 
 const validModel = /^[a-z0-9_.-]+(?:\/[a-z0-9_.-]+)?$/i;

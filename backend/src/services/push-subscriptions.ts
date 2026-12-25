@@ -1,4 +1,5 @@
 import { Prisma } from "@prisma/client";
+import { logEvent } from "../utils/logger.js";
 
 let reportedMissingTable = false;
 
@@ -14,7 +15,7 @@ export async function removePushSubscriptions(tx: Prisma.TransactionClient, user
     // An M17 database has no push rows to clean up. Keep the session change in the same transaction.
     if (!reportedMissingTable) {
       reportedMissingTable = true;
-      console.warn("Chatty PushSubscription table is absent. Keep Web Push disabled until the M18 schema update is applied.");
+      logEvent("warn", "push_schema_missing");
     }
   }
 }
