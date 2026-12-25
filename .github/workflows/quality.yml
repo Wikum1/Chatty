@@ -11,8 +11,41 @@ permissions:
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
+    services:
+      mysql-primary:
+        image: mysql:8.0.42
+        env:
+          MYSQL_ROOT_PASSWORD: chatty-ci-root-fixture-only
+          MYSQL_ROOT_HOST: '%'
+          MYSQL_DATABASE: chatty_attachment_test_ci
+          MYSQL_USER: chatty_ci
+          MYSQL_PASSWORD: chatty-ci-fixture-only
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping --protocol=tcp --host=127.0.0.1 --user=root --password=$MYSQL_ROOT_PASSWORD"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+          --health-start-period=30s
+      mysql-restore:
+        image: mysql:8.0.42
+        env:
+          MYSQL_ROOT_PASSWORD: chatty-restore-root-fixture-only
+          MYSQL_ROOT_HOST: '%'
+          MYSQL_DATABASE: chatty_restore_test_ci
+          MYSQL_USER: chatty_ci
+          MYSQL_PASSWORD: chatty-ci-fixture-only
+        ports:
+          - 3307:3306
+        options: >-
+          --health-cmd="mysqladmin ping --protocol=tcp --host=127.0.0.1 --user=root --password=$MYSQL_ROOT_PASSWORD"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+          --health-start-period=30s
     env:
       DATABASE_URL: mysql://chatty_ci:chatty-ci-fixture-only@127.0.0.1:3306/chatty_attachment_test_ci
       CHATTY_TEST_DATABASE_URL: mysql://chatty_ci:chatty-ci-fixture-only@127.0.0.1:3306/chatty_attachment_test_ci
@@ -32,51 +65,25 @@ jobs:
             backend/package-lock.json
             frontend/package-lock.json
 
-      - name: Start isolated native MySQL instances
+      - name: Verify MySQL client tools and initialize recovery schema
         shell: bash
+        env:
+          MYSQL_ROOT_PASSWORD: chatty-ci-root-fixture-only
         run: |
-          sudo systemctl start mysql
-
-          for attempt in {1..30}; do
-            if sudo mysql --protocol=socket --user=root --password=root --execute='SELECT 1' >/dev/null 2>&1; then break; fi
-            sleep 1
-          done
-
-          sudo mysql --protocol=socket --user=root --password=root <<'SQL'
-          CREATE USER 'chatty_ci'@'127.0.0.1' IDENTIFIED BY 'chatty-ci-fixture-only';
-          CREATE DATABASE chatty_attachment_test_ci;
-          CREATE DATABASE chatty_attachment_test_recovery_ci;
-          GRANT ALL PRIVILEGES ON chatty_attachment_test_ci.* TO 'chatty_ci'@'127.0.0.1';
-          GRANT ALL PRIVILEGES ON chatty_attachment_test_recovery_ci.* TO 'chatty_ci'@'127.0.0.1';
-          SQL
-
-          restore_data="$(sudo mktemp -d /var/lib/mysql-chatty-restore.XXXXXX)"
-          sudo chown mysql:mysql "$restore_data"
-          sudo chmod 700 "$restore_data"
-
-          sudo mysqld --no-defaults --initialize-insecure --user=mysql --basedir=/usr --datadir="$restore_data"
-
-          sudo mysqld --no-defaults --user=mysql --basedir=/usr --datadir="$restore_data" \
-            --port=3307 --bind-address=127.0.0.1 \
-            --socket="$restore_data/chatty-restore.sock" \
-            --pid-file="$restore_data/chatty-restore.pid" \
-            --mysqlx=0 --skip-log-bin --daemonize
-
-          for attempt in {1..30}; do
-            if sudo mysql --protocol=socket --socket="$restore_data/chatty-restore.sock" --user=root --execute='SELECT 1' >/dev/null 2>&1; then break; fi
-            sleep 1
-          done
-
-          sudo mysql --protocol=socket --socket="$restore_data/chatty-restore.sock" --user=root <<'SQL'
-          CREATE USER 'chatty_ci'@'127.0.0.1' IDENTIFIED BY 'chatty-ci-fixture-only';
-          CREATE DATABASE chatty_restore_test_ci;
-          GRANT ALL PRIVILEGES ON chatty_restore_test_ci.* TO 'chatty_ci'@'127.0.0.1';
-          SQL
-
+          command -v mysql
+          command -v mysqldump
+          mysql --version
+          mysqldump --version
+          mysqldump --help | grep -- '--set-gtid-purged' >/dev/null
+          mysqldump --help | grep -- '--no-tablespaces' >/dev/null
           umask 077
+          printf '[client]\nuser=root\npassword=%s\n' "$MYSQL_ROOT_PASSWORD" > "$RUNNER_TEMP/chatty-mysql-root.cnf"
+          chmod 600 "$RUNNER_TEMP/chatty-mysql-root.cnf"
+          mysql --defaults-extra-file="$RUNNER_TEMP/chatty-mysql-root.cnf" --protocol=TCP \
+            --host=127.0.0.1 --port=3306 \
+            --execute="CREATE DATABASE chatty_attachment_test_recovery_ci; GRANT ALL PRIVILEGES ON chatty_attachment_test_recovery_ci.* TO 'chatty_ci'@'%';"
           printf '[client]\nuser=chatty_ci\npassword=chatty-ci-fixture-only\n' > "$RUNNER_TEMP/chatty-mysql.cnf"
           chmod 600 "$RUNNER_TEMP/chatty-mysql.cnf"
-
           CHATTY_UPLOAD_DIR="$RUNNER_TEMP/chatty-ci-media"
           mkdir -p "$CHATTY_UPLOAD_DIR"
           echo "CHATTY_UPLOAD_DIR=$CHATTY_UPLOAD_DIR" >> "$GITHUB_ENV"
