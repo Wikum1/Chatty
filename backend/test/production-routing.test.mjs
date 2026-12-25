@@ -9,7 +9,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
-import HttpProxy from "../../frontend/node_modules/next/dist/compiled/http-proxy/index.js";
+import { createProxyServer } from "http-proxy-3";
 import { io as connect } from "../../frontend/node_modules/socket.io-client/build/esm/index.js";
 
 // Isolate all runtime configuration and storage from the developer's .env and database.
@@ -89,7 +89,7 @@ test("loopback production API and Socket.IO enforce forwarded HTTPS, origin, coo
 
   // Exercise real HTTP and upgrade traffic with the documented Caddy header/path
   // contract on a local HTTP fixture. This does not start Caddy or terminate TLS.
-  const proxy = HttpProxy.createProxyServer({ target: backend, changeOrigin: false, ws: true });
+ const proxy = createProxyServer({ target: backend, changeOrigin: false, ws: true });
   proxy.on("error", (_error, _req, res) => res.destroy());
   function forward(req) {
     // The fixture connects to a loopback URL instead of a DNS/TLS site.
