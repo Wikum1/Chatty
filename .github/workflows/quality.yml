@@ -50,8 +50,9 @@ jobs:
           GRANT ALL PRIVILEGES ON chatty_attachment_test_recovery_ci.* TO 'chatty_ci'@'127.0.0.1';
           SQL
 
-          restore_data="$RUNNER_TEMP/chatty-mysql-restore"
-          sudo install -d -o mysql -g mysql -m 700 "$restore_data"
+          restore_data="$(sudo mktemp -d /var/lib/mysql-chatty-restore.XXXXXX)"
+          sudo chown mysql:mysql "$restore_data"
+          sudo chmod 700 "$restore_data"
 
           sudo mysqld --no-defaults --initialize-insecure --user=mysql --basedir=/usr --datadir="$restore_data"
 
