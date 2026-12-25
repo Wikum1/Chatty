@@ -90,11 +90,11 @@ jobs:
 
       - name: Install locked backend dependencies
         working-directory: backend
-        run: npm ci
+        run: npm ci --registry=https://registry.npmjs.org
 
       - name: Install locked frontend dependencies
         working-directory: frontend
-        run: npm ci
+        run: npm ci --registry=https://registry.npmjs.org
 
       - name: Generate Prisma client
         working-directory: backend
@@ -142,10 +142,11 @@ jobs:
           npm run lint
           npm run build
 
-      - name: Dependency security checks
-        shell: bash
-        run: |
-          cd backend
-          npm audit --audit-level=high
-          cd ../frontend
-          npm audit --audit-level=high
+      - name: Audit backend dependencies
+        working-directory: backend
+        run: npm audit --audit-level=high --registry=https://registry.npmjs.org
+
+      - name: Audit frontend dependencies
+        if: ${{ !cancelled() }}
+        working-directory: frontend
+        run: npm audit --audit-level=high --registry=https://registry.npmjs.org
