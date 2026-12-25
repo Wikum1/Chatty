@@ -19,13 +19,12 @@ jobs:
       CHATTY_TEST_RESTORE_URL: mysql://chatty_ci:chatty-ci-fixture-only@127.0.0.1:3307/chatty_restore_test_ci
       JWT_SECRET: ci-only-test-signing-key-do-not-use-outside-tests-00000000000000000000000000000000000000000000000000000000
       CLIENT_URL: http://localhost:3000
-
       CHATTY_PROXY_MODE: next
       CHATTY_API_URL: http://127.0.0.1:5000/api
 
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -37,35 +36,46 @@ jobs:
         shell: bash
         run: |
           sudo systemctl start mysql
-          sudo mysql --protocol=socket <<'SQL'
+
+          for attempt in {1..30}; do
+            if sudo mysql --protocol=socket --user=root --password=root --execute='SELECT 1' >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+
+          sudo mysql --protocol=socket --user=root --password=root <<'SQL'
           CREATE USER 'chatty_ci'@'127.0.0.1' IDENTIFIED BY 'chatty-ci-fixture-only';
           CREATE DATABASE chatty_attachment_test_ci;
           CREATE DATABASE chatty_attachment_test_recovery_ci;
           GRANT ALL PRIVILEGES ON chatty_attachment_test_ci.* TO 'chatty_ci'@'127.0.0.1';
           GRANT ALL PRIVILEGES ON chatty_attachment_test_recovery_ci.* TO 'chatty_ci'@'127.0.0.1';
           SQL
+
           restore_data="$RUNNER_TEMP/chatty-mysql-restore"
-          sudo install -d -o mysql -g mysql "$restore_data"
+          sudo install -d -o mysql -g mysql -m 700 "$restore_data"
+
           sudo mysqld --no-defaults --initialize-insecure --user=mysql --basedir=/usr --datadir="$restore_data"
+
           sudo mysqld --no-defaults --user=mysql --basedir=/usr --datadir="$restore_data" \
-            --port=3307 --bind-address=127.0.0.1 --socket="$RUNNER_TEMP/chatty-restore.sock" \
-            --pid-file="$RUNNER_TEMP/chatty-restore.pid" --mysqlx=0 --skip-log-bin --daemonize
+            --port=3307 --bind-address=127.0.0.1 \
+            --socket="$restore_data/chatty-restore.sock" \
+            --pid-file="$restore_data/chatty-restore.pid" \
+            --mysqlx=0 --skip-log-bin --daemonize
+
           for attempt in {1..30}; do
-            if sudo mysql --protocol=socket --user=root --execute='SELECT 1' >/dev/null 2>&1; then break; fi
+            if sudo mysql --protocol=socket --socket="$restore_data/chatty-restore.sock" --user=root --execute='SELECT 1' >/dev/null 2>&1; then break; fi
             sleep 1
           done
-          for attempt in {1..30}; do
-            if sudo mysql --protocol=socket --socket="$RUNNER_TEMP/chatty-restore.sock" --user=root --execute='SELECT 1' >/dev/null 2>&1; then break; fi
-            sleep 1
-          done
-          sudo mysql --protocol=socket --socket="$RUNNER_TEMP/chatty-restore.sock" --user=root <<'SQL'
+
+          sudo mysql --protocol=socket --socket="$restore_data/chatty-restore.sock" --user=root <<'SQL'
           CREATE USER 'chatty_ci'@'127.0.0.1' IDENTIFIED BY 'chatty-ci-fixture-only';
           CREATE DATABASE chatty_restore_test_ci;
           GRANT ALL PRIVILEGES ON chatty_restore_test_ci.* TO 'chatty_ci'@'127.0.0.1';
           SQL
+
           umask 077
           printf '[client]\nuser=chatty_ci\npassword=chatty-ci-fixture-only\n' > "$RUNNER_TEMP/chatty-mysql.cnf"
           chmod 600 "$RUNNER_TEMP/chatty-mysql.cnf"
+
           CHATTY_UPLOAD_DIR="$RUNNER_TEMP/chatty-ci-media"
           mkdir -p "$CHATTY_UPLOAD_DIR"
           echo "CHATTY_UPLOAD_DIR=$CHATTY_UPLOAD_DIR" >> "$GITHUB_ENV"
@@ -73,6 +83,7 @@ jobs:
       - name: Install locked backend dependencies
         working-directory: backend
         run: npm ci
+
       - name: Install locked frontend dependencies
         working-directory: frontend
         run: npm ci
